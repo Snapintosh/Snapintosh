@@ -3138,7 +3138,7 @@ class Document(unittest.TestCase):
     def section_27_problems(cls, text):
         """What is wrong with section 27, boots 29, 30 and 31 (the read-only hardware survey S0a, S0b and S0c: not monitor runs; every first read answered at EL2, the input engines' clocks and the GPU's CX power domain read OFF, the display
         pipeline read clocked and enabled), or with the places that count on it; an empty list is a pass."""
-        body = text.split('## 27. Result of boots 29', 1)[1].split('## Appendix A.', 1)[0]
+        body = text.split('## 27. Result of boots 29', 1)[1].split('## 28. Result of boot 32', 1)[0].split('## Appendix A.', 1)[0]
         flat = ' '.join(body.split())
         problems = []
         pages = re.findall(r'```text\n(.*?)```', body, re.S)
@@ -3330,6 +3330,83 @@ class Document(unittest.TestCase):
         for old, new in place_seeds:
             self.assertIn(old, head, f'the seed {old!r} no longer matches the text: fix the seed, not the check')
             self.assertTrue(self.section_27_problems(head.replace(old, new, 1) + marker + rest), f'a seeded fault went unseen: {old!r} -> {new!r}')
+
+    @classmethod
+    def section_28_problems(cls, text):
+        """What is wrong with section 28, boot 32 (M1 rung 10: `mount-phase-1` passed with the ISC, `launchd` ran to `rc.cdrom`, seven `disk1: device is write locked.` lines, the monitor's watchdog at 300.65 s; the diagnosis is a host
+        note: the write lock VERIFIED, the stall INFERRED), or with the places that count on it; an empty list is a pass."""
+        body = text.split('## 28. Result of boot 32', 1)[1].split('## Appendix A.', 1)[0]
+        flat = ' '.join(body.split())
+        problems = []
+        pages = re.findall(r'```text\n(.*?)```', body, re.S)
+        if [len(page.splitlines()) for page in pages] != [7, 15]:
+            return ['the blocks of boot 32 are not the identity lines (7 lines) and the monitor lines (15 lines)']
+        for line in ('CHUNKS TOTAL=347 COPIED=347 HASHED=180 BYTES_COPIED=3112941024 BYTES_HASHED=1926960160', 'TICKS HZ=19200000 PLACED=40363 COPIED=505154854 HASHED=760266499', 'GUEST.DAT BASE=0XF8D248000 BYTES=1926984384',
+                     'VERDICTS PIN=OK GUEST=OK POLICY=0X3 LINES=29', 'PAYLOAD DONE INDEX=1 RETURN=0X0 STACK=OK LOADS=1 FAULTS=0 REFUSED=0 LINES=40 DROPPED=0'):
+            if line not in pages[0]:
+                problems.append(f'the identity lines of boot 32 lost {line!r}')
+        for line in ('MON RET=0X0 STATUS=0X0 ENTERED=1 TICKS=5772490110 STACK=20592/262144', 'MON STOP WATCHDOG PC=0XFFFFFE000B8716A8 A=0X56000080 B=0X103C83F50 C=0XFFFFFE000BA87EA0', 'MON EXIT PC=0XFFFFFE000B8716A8 SPSR=0X604003C4 ESR=0X0 FAR=0X0',
+                     'MON COUNTS EVENTS=512 TRAPS=2947239 ABORTS=0 STEPS=97977 CALLS=155315 DROPPED=3889633', 'MON TIM IRQS=40432 ASSERTS=79537 CLEARS=79537 VECTORS=39048 CTL=0X1 CVAL=0X266B2825A',
+                     'MON CNT MAPS=95404 MAPFAIL=0 DISP=0 PANIC=0 UNDEF=0 MAPOUT=56922 LOGDROP=3889633', 'MON IMAGE OFF=0X20000 BYTES=317391 SHA=0X53A239F963E99DF BOX_S=300 ESF=0X0 GPUF=0X0'):
+            if line not in pages[1]:
+                problems.append(f'the monitor lines of boot 32 lost {line!r}')
+        for phrase in ('the ninth run of the SP11 monitor entry', 'THE REPORT PAGE IS NOT ON IT', 'about 111 s of the box on no film', 'about 103 s (arithmetic on frames at 1 a second', 'cost about 0.2 s of the copy and not the 14 s that the record allowed',
+                       'The ten `wait_for_node` rounds of boot 28 did not come', 'the kernel\'s APFS accepted the byte-stamped xART role and three empty volumes satisfied the task',
+                       'the ACM lines at about 131 s and the first write-locked line at about 171 s, about 40 s later', 'about frame 132, about 15 s earlier', 'THE TWO NUMBERS FOR THE GAP BETWEEN THE ACM LINE AND THE FIRST WRITE-LOCKED LINE DIFFER AND ARE NOT RECONCILED HERE',
+                       '`init-with-data-volume`, `fips` and `Early boot complete` never came', '(VERIFIED, read in the kernelcache, by the note)', 'the write refusal of the kernel\'s RAM backing store', 'No data knob exists',
+                       'The record\'s assumption is refuted for the disk\'s write path', 'The stall is probably not the write lock (INFERRED)', 'that -1 means no timeout is INFERRED from the API', 'No record, no approval and no build of it exists',
+                       '**RUNG 10 SILENT WAIT**', 'M1 PASSED again', 'Rung 10 did NOT reach `Early boot complete`', 'a candidate and not a plan', 'Nothing is authorised by this section, and no next step is chosen here',
+                       'Hardware: boots 1 to 32; nothing newer has run'):
+            if phrase not in flat:
+                problems.append(f'section 28 lost {phrase[:70]!r}')
+        if re.search(r'[0-9A-Fa-f]{32,}|[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}|(?<!System)/Volumes/', body) or any(prefix in body for prefix in ('/' + 'Users' + '/', '/' + 'home' + '/', 'IMG_')):
+            problems.append('a digest, an identifier or a private path in section 28')
+        for context in re.findall(r'VERIFIED.{0,70}', flat):
+            if not re.search(r'host|read|source|arithmetic|code|kernelcache|disassembly|note', context):
+                problems.append(f'a VERIFIED in section 28 that is not a host fact: {context!r}')
+        if re.search(r'desktop|userspace boots|is stable|stability is|macOS boots', flat.replace('and that macOS boots', '').replace('a desktop, stability', ''), re.I) or re.search(r'VERIFIED on the unit', flat):
+            problems.append('section 28 claims more than a stall of the guest before `Early boot complete`')
+        for sub, nxt in (('### 28.1', '### 28.2'), ('### 28.2', '### 28.3'), ('### 28.4', '### 28.5'), ('### 28.7', '### 28.8')):
+            for row in body.split(sub, 1)[1].split(nxt, 1)[0].splitlines():
+                if row.startswith('| ') and row.count('|') >= 4 and not row.startswith(('| ---', '| What', '| Film', '| Time', '| Result', '| Expected')) and not re.search(r'OBSERVED|VERIFIED|INFERRED|UNKNOWN|NOT RUN', row.rsplit('|', 2)[-2]):
+                    problems.append(f'a row of {sub[4:]} has no label: {row[:50]!r}')
+        whole = ' '.join(text.split())
+        for place, needle in (('the top paragraph', 'Boot 32 (2026-12-05, section 28) ran rung 10, the second root-mount form'),
+                              ('the top paragraph', 'that the write lock is the RAM disk\'s is VERIFIED by a host reading of the kernelcache and that the stall is a wait for a SEP service that the guest does not provide is INFERRED'),
+                              ('item 24 of section 1', '24. **Boot 32 (2026-12-05; section 28; one film that ends before the report page and one photograph of the page; OBSERVED, one unit, one boot)'),
+                              ('item 24 of section 1', 'the A16 chain\'s virtual SEP `pnon` endpoint is a candidate remedy only (no record, no approval, nothing built)'),
+                              ('the evidence summary', 'a virtual SEP `pnon` service is a candidate and not a plan (no record, no approval, nothing built) | 28 |')):
+            if needle not in whole:
+                problems.append(f'{place} does not count on boot 32')
+        return problems
+
+    def test_section_28_keeps_the_facts_of_boot_32(self):
+        """Section 28 records boot 32 (M1 rung 10): the ISC took, the guest stopped after `rc.cdrom`, the write lock is VERIFIED to be the RAM disk's by a host reading and the stall is INFERRED to be a SEP service wait, the 15 s and 40 s gaps stay
+        unreconciled, the candidate remedy is not a plan, no digest or private path is printed; each seeded fault must be found."""
+        self.assertEqual(self.section_28_problems(self.text), [])
+        body_seeds = (('Boot 32 is the ninth run of the SP11 monitor entry', 'Boot 32 is the tenth run of the SP11 monitor entry'),
+                      ('about 103 s (arithmetic on frames at 1 a second', 'about 63 s (arithmetic on frames at 1 a second'),
+                      ('The ten `wait_for_node` rounds of boot 28 did not come', 'The ten `wait_for_node` rounds of boot 28 came again'),
+                      ('THE TWO NUMBERS FOR THE GAP BETWEEN THE ACM LINE AND THE FIRST WRITE-LOCKED LINE DIFFER AND ARE NOT RECONCILED HERE', 'THE TWO NUMBERS FOR THE GAP BETWEEN THE ACM LINE AND THE FIRST WRITE-LOCKED LINE AGREE'),
+                      ('(VERIFIED, read in the kernelcache, by the note)', '(OBSERVED on the unit)'),
+                      ('The stall is probably not the write lock (INFERRED)', 'The stall is the write lock (VERIFIED)'),
+                      ('No record, no approval and no build of it exists', 'A record and a build of it exist'),
+                      ('MON STOP WATCHDOG PC=0XFFFFFE000B8716A8 A=0X56000080', 'MON STOP S2_FAULT PC=0XFFFFFE000B8716A8 A=0X56000080'),
+                      ('HASHED=760266499\nPLACE BASE', 'HASHED=760266498\nPLACE BASE'),
+                      ('Hardware: boots 1 to 32; nothing newer has run', 'Hardware: boots 1 to 33; nothing newer has run'),
+                      ('this log repeats neither the full digest nor the wording', 'the digest is 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'))
+        place_seeds = (('Boot 32 (2026-12-05, section 28) ran rung 10, the second root-mount form', 'Boot 32 (2026-12-05, section 28) ran rung 9, the first root-mount form'),
+                       ('24. **Boot 32 (2026-12-05; section 28; one film that ends before the report page and one photograph of the page; OBSERVED, one unit, one boot)', '24. **Boot 32 (2026-12-05; section 28; one film that ends before the report page and one photograph of the page; VERIFIED, one unit, one boot)'),
+                       ('is a candidate and not a plan (no record, no approval, nothing built) | 28 |', 'is the plan (a record and an approval exist) | 28 |'))
+        marker = '## 28. Result of boot 32'
+        head, rest = self.text.split(marker, 1)
+        limit = rest.index('## Appendix A.')
+        for old, new in body_seeds:
+            self.assertIn(old, rest[:limit], f'the seed {old!r} no longer matches the text: fix the seed, not the check')
+            self.assertTrue(self.section_28_problems(head + marker + rest.replace(old, new, 1)), f'a seeded fault went unseen: {old!r} -> {new!r}')
+        for old, new in place_seeds:
+            self.assertIn(old, head, f'the seed {old!r} no longer matches the text: fix the seed, not the check')
+            self.assertTrue(self.section_28_problems(head.replace(old, new, 1) + marker + rest), f'a seeded fault went unseen: {old!r} -> {new!r}')
 
     @staticmethod
     def kernel_stops_problems(note):

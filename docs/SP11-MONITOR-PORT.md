@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # SP11 monitor port: readiness audit and ordered plan to milestone M1
 
-**Hardware status for the port itself: NOT RUN, except eight runs of the monitor entry (boots 20, 21, 23, 24, 25, 26, 27 and 28, M1 rungs 1 to 7 and 9, 2026-11-18 to 20; rung 8 was skipped and never run).** A plan and an audit with two hardware results: before boot 20 no monitor code had run on a Surface
+**Hardware status for the port itself: NOT RUN, except eight runs of the monitor entry (boots 20, 21, 23, 24, 25, 26, 27 and 28, M1 rungs 1 to 7 and 9, 2026-11-18 to 20; rung 8 was skipped and never run).** A ninth run, boot 32 (M1 rung 10, 2026-12-05), is recorded in `docs/SP11-STICK-LOG.md` section 28. A plan and an audit with two hardware results: before boot 20 no monitor code had run on a Surface
 Pro 11 (the wrapper dry run, WI 7, and the timer probes, WI 9, ran; neither holds the monitor, and nor does the GIC dry run, WI 8, which ran three times, boots 12 to 14). Boot 20 ran the monitor entry once (WI 11): the stock kernel executed
 on one vCPU for the 5 s box and printed its banner, and the monitor stopped it itself and returned (OBSERVED, one unit, one boot; `docs/SP11-STICK-LOG.md` section 18). The guest was, INFERRED, stuck in an early loop of the kernel's I/O Kit start-up
 (its panel was withheld, D9). Boot 21 handed the guest the panel as its console (rung 2, WI 11): the kernel's boot log was on the panel, it ran through the I/O Kit start-up and the platform-driver matching on one vCPU, and the monitor stopped it at the first
@@ -349,7 +349,7 @@ kernelcache (answered, WI 3); U10 stage-2 syndromes (boot 20: no stage-2 abort, 
 | 12 | **Kernel stops**: host reads of boots 20, 21, 23, 24, 25 and 26, the reading of boot 27's wait and the reading of boot 28's userspace failure, EXPERIMENTAL (`docs/SP11-KERNEL-STOPS.md`) | 11 | none: no code | none | none | why the real-time clock driver's start stopped in boot 27 (the clock took in boot 28 with the binding, which rung 8 would have tested alone: not separated), which wait the film's quiet stretch of boot 26 was, what follows the release of the `IOSurfaceRoot` waiters, what `launchd`'s boot tasks after `mount-phase-1` need and whether an ISC with no content satisfies it, the kernel's log from the call to `launchd`, and user-mode stability beyond one run of about 36 s: UNKNOWN |
 
 **Critical path:** 8 -> 4b -> 6 -> 11 (WI 1, 2, 7 and 9 are done; WI 3's `real` ran host-only; WI 8 ran three times, boots 12 to 14, and boot 14 delivered PPI 26: its series stops there, by the record); WI 5 joins at 6 (D6);
-WI 10 is off the path. The path was walked eight times, for rungs 1 to 7 and 9 (boots 20, 21, 23, 24, 25, 26, 27 and 28); a further run needs a record of its own.
+WI 10 is off the path. The path was walked eight times, for rungs 1 to 7 and 9 (boots 20, 21, 23, 24, 25, 26, 27 and 28); a further run needs a record of its own. A ninth run, boot 32 (rung 10, 2026-12-05), followed (`docs/SP11-STICK-LOG.md` section 28).
 
 **WI 4b, the monitor entry: BUILT, EXPERIMENTAL, RAN eight times on the unit (boots 20, 21, 23, 24, 25, 26, 27 and 28, OBSERVED).** Source: the 4b design study (the coordinator's file `wi4b-study.md`); the
 decisions used here were checked against the tree, and the design below is the plan it was built from. (1) Append, not link: SNAPMON.BIN = the wrapper padded to a fixed OFFSET + the profile build's
