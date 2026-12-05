@@ -58,19 +58,19 @@ class Data(unittest.TestCase):
 
 
 class Builder(unittest.TestCase):
-    def test_root_guest_builds_it_and_no_record_or_bundle_form_admits_it(self):
-        form = ch.RUNG9_FORM
-        self.assertNotIn(SEP, gpb.FORM_PROFILES)
-        self.assertEqual((gpb.SEP, ch.RUNG9_SEP_PROFILE, gpb.mark_of(SEP)), (SEP, SEP, 'P-'))
+    def test_the_profile_is_the_profile_of_rung_11s_form_and_of_no_other(self):
+        form = ch.RUNG11_FORM
+        self.assertIn(SEP, gpb.FORM_PROFILES)
+        self.assertEqual((gpb.SEP, ch.RUNG11_PROFILE, gpb.mark_of(SEP), gpb.RUNG_OF[SEP]), (SEP, SEP, 'P-', 11))
+        gpb.check_form(SEP, form[1], True, 'ack', form[0], True, form[2])
         with self.assertRaises(ch.Refused) as caught:
-            gpb.check_form(SEP, form[1], True, 'ack', form[0], True, form[2])
+            gpb.check_form(SEP, form[1], True, 'ack', form[0], True, 120)
         self.assertEqual(caught.exception.name, 'GUEST_PROFILE_REFUSED')
-        self.assertFalse(ch.let_panic_form_ok(form[0], form[1], form[2], 'ack', SEP))
-        self.assertTrue(ch.let_panic_form_ok(form[0], form[1], form[2], 'ack', SEP, root_guest=True))
-        self.assertFalse(ch.let_panic_form_ok(form[0], form[1], 120, 'ack', SEP, root_guest=True), 'the box is the form\'s')
-        self.assertFalse(ch.let_panic_form_ok(form[0], 'cpu_boot_timeout_secs=120', form[2], 'ack', SEP, root_guest=True), 'the word is the form\'s')
-        self.assertFalse(ch.let_panic_form_ok(form[0], form[1], form[2], 'stop', SEP, root_guest=True), 'the plain monitor has no root form')
-        self.assertFalse(ch.let_panic_form_ok(form[0], form[1], form[2], 'ack', P + 'quiet', root_guest=True), 'the flag names no other profile')
+        self.assertTrue(ch.let_panic_form_ok(form[0], form[1], form[2], 'ack', SEP))
+        self.assertFalse(ch.let_panic_form_ok(form[0], form[1], 120, 'ack', SEP), 'the box is the form\'s')
+        self.assertFalse(ch.let_panic_form_ok(form[0], 'cpu_boot_timeout_secs=120', form[2], 'ack', SEP), 'the word is the form\'s')
+        self.assertFalse(ch.let_panic_form_ok(form[0], form[1], form[2], 'stop', SEP), 'the plain monitor has no root form')
+        self.assertFalse(ch.let_panic_form_ok(form[0], form[1], form[2], 'ack', P + 'quiet'), 'the form names no other profile')
         self.assertTrue(ch.let_panic_form_ok(form[0], form[1], form[2], 'ack', ch.RUNG9_PROFILE), 'rung 9\'s own profile is as it was')
         is_form = lambda name: rootb.is_form(types.SimpleNamespace(guest_profile=name))      # noqa: E731
         self.assertTrue(is_form(SEP) and is_form(ROOT_PROFILE) and not is_form(P + 'quiet'))

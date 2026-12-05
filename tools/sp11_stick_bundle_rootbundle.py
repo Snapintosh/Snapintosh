@@ -23,23 +23,25 @@ CMDLINE_EXTRA = ' acm_fastsim=1'        # what probes/credential.py software_cmd
 
 
 def is_form(a):
-    """True when the build `a` is rung 9's (its guest profile); the other profiles of the menu are every build before it."""
+    """True when the build `a` is one of the root-mount forms' (its guest profile, ch.ROOT_PROFILES); the other profiles of the menu are every build before rung 9."""
     return root.is_form(a)
 
 
 def cmd_extra(profile):
-    """What follows the form's word in the guest's command line: the credential manager's argument for rung 9's profile, nothing for any other."""
-    return CMDLINE_EXTRA if profile == ch.RUNG9_PROFILE else ''
+    """What follows the form's word in the guest's command line: the credential manager's argument for the profiles of the root-mount forms, nothing for any other."""
+    return CMDLINE_EXTRA if profile in ch.ROOT_PROFILES else ''
 
 
 def check_args(a, profile, kind):
-    """The options of rung 9's build, before any guest is built: OPTIONS_BAD, ROOT_GATE_OFF, ROOT_INPUT_BAD or GUEST_PROFILE_REFUSED, naming what is missing. A root with another profile and
+    """The options of a root-mount build (rungs 9 to 11), before any guest is built: OPTIONS_BAD, ROOT_GATE_OFF, ROOT_INPUT_BAD or GUEST_PROFILE_REFUSED, naming what is missing. A root with another profile and
     the profile without a root are both refused. Nothing for a build that has neither."""
     has = [bool(getattr(a, name, None)) for name in ROOT_INPUTS]
     gpb.check_root(profile, any(has))
-    if getattr(a, 'isc_image', None) and profile != ch.RUNG9_PROFILE:
-        raise Refused('GUEST_PROFILE_REFUSED', f'--isc-image belongs to --guest-profile {ch.RUNG9_PROFILE} (rung 10: the RAM disk of rung 9\'s form with an ISC) and to no other profile')
-    if profile != ch.RUNG9_PROFILE:
+    if getattr(a, 'isc_image', None) and profile not in ch.ROOT_PROFILES:
+        raise Refused('GUEST_PROFILE_REFUSED', f'--isc-image belongs to --guest-profile {ch.RUNG9_PROFILE} (rung 10: the RAM disk of rung 9\'s form with an ISC) and {ch.RUNG11_PROFILE} (rung 11) and to no other profile')
+    if profile == ch.RUNG11_PROFILE and not getattr(a, 'isc_image', None):
+        raise Refused('GUEST_PROFILE_REFUSED', f'--guest-profile {profile} (rung 11) is rung 10\'s guest with the virtual SEP service: it is built with --isc-image')
+    if profile not in ch.ROOT_PROFILES:
         return
     if kind != 'real':
         raise Refused('OPTIONS_BAD', f'--guest-profile {profile} is a profile of the real guest: a synthetic build has no kernel to mount a root')

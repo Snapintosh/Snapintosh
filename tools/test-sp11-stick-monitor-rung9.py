@@ -155,9 +155,9 @@ class Form(unittest.TestCase):
     def test_the_form_is_the_fifth_of_a_closed_list_of_five_and_carries_the_root_profile(self):
         self.assertEqual((ch.RUNG9_FORM, ch.RUNG9_PROFILE, gpb.ROOT, gpb.RUNG9_PROFILES, ch.RUNG9_RAM_MIB),
                          (('console', W360, 300, ROOTP), 'j700ap-26A428-m1-quiet-rtc-acm', ROOTP, (ROOTP,), 6144))
-        self.assertEqual(ch.ACK_FORMS, (ch.RUNG5_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM), 'rung 9 is the fifth and there is no sixth')
-        self.assertEqual(ch.FORM_PROFILE, {ch.RUNG7_FORM: Q, ch.RUNG8_FORM: RTC, ch.RUNG9_FORM: ROOTP})
-        self.assertEqual(gpb.FORM_PROFILES, (Q, RTC, ROOTP))
+        self.assertEqual(ch.ACK_FORMS, (ch.RUNG5_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM), 'rung 9 is the fifth and rung 11 (K19: the same form with the SEP profile) the sixth')
+        self.assertEqual(ch.FORM_PROFILE, {ch.RUNG7_FORM: Q, ch.RUNG8_FORM: RTC, ch.RUNG9_FORM: ROOTP, ch.RUNG11_FORM: gpb.SEP})
+        self.assertEqual(gpb.FORM_PROFILES, (Q, RTC, ROOTP, gpb.SEP))
         self.assertEqual((m1.BOOT_ARGS[W360], m1.BOOT_ARG_CPU_START[W360]), ('ACKPANIC-', 'ack'))
         self.assertEqual(sorted(m1.BOOT_ARGS), sorted([P, F, W90, W360]), 'one word was added')
         self.assertEqual((gpb.mark_of(ROOTP), gpb.RUNG_OF[ROOTP]), ('M-', 9))
@@ -253,7 +253,8 @@ class Form(unittest.TestCase):
 
 class Pair(unittest.TestCase):
     def test_rung_9_uses_the_root_carry_pair_by_digest_and_the_table_is_keyed_by_form(self):
-        self.assertEqual(sorted(REAL_PAIRS), [F, W90, Q, RTC, ROOTP])
+        self.assertEqual(sorted(REAL_PAIRS), [F, W90, Q, RTC, ROOTP, gpb.SEP])
+        self.assertEqual(REAL_PAIRS[gpb.SEP], REAL_PAIRS[ROOTP], 'rung 11 uses the root-carry pair too')
         self.assertEqual(REAL_PAIRS[ROOTP], (m1.ROOT_CARRY_MONITOR_SHA256, m1.ROOT_CARRY_REPORTER_SHA256))
         self.assertEqual((m1.ROOT_CARRY_MONITOR_SHA256[:8], m1.ROOT_CARRY_REPORTER_SHA256[:8]), ('6af26a84', '562b9b6e'), 'the pair of the root carry')
         self.assertNotEqual(REAL_PAIRS[ROOTP], REAL_PAIRS[RTC])

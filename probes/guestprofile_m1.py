@@ -214,8 +214,8 @@ ROOT_MENU = {
 }
 ROOT_PROFILES = {name: compose(name, sets, rtc=True, acm=True) for name, sets in ROOT_MENU.items()}
 # The profile of the virtual SEP (EXPERIMENTAL, host only; docs/SP11-VIRTUAL-SEP.md): the profile of the root mount with the A16 chain's `pnon` endpoint and the SEP preload and
-# nothing else. Boot 32 (rung 10) stopped in bs-early-tasks, which waits without a timeout for the endpoint `sep-endpoint,pnon` (BootPolicy::getSEPEndpoint; INFERRED, files/boot32-writelock-report.md of
-# the session). No record text exists for it, so the stick builder admits it to `root-guest` only.
+# nothing else. Boot 32 (rung 10) stopped in bs-early-tasks, which waits without a timeout for the endpoint `sep-endpoint,pnon` (BootPolicy::getSEPEndpoint; INFERRED, docs/SP11-STICK-LOG.md
+# section 28). The stick builder admits it to `root-guest` and to the form of rung 11 (docs/SP11-VIRTUAL-SEP.md).
 SEP_MENU = {
     PREFIX + 'quiet-rtc-acm-sep': ('accel', 'audio'),
 }

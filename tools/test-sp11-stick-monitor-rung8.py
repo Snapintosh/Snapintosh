@@ -120,13 +120,13 @@ def oracle(form):
 class Form(unittest.TestCase):
     def test_the_form_is_the_fourth_of_a_closed_list_of_four_and_carries_the_clock_profile(self):
         self.assertEqual((ch.RUNG8_FORM, m1.RUNG8_FORM, ch.RUNG8_PROFILE, gpb.RTC, gpb.RUNG8_PROFILES), (('console', F, 120, RTC), ('console', F, 120, RTC), 'j700ap-26A428-m1-quiet-rtc', RTC, (RTC,)))
-        self.assertEqual(ch.ACK_FORMS, (ch.RUNG5_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM), 'rung 8 is the fourth; rung 9 (K17) is the fifth and there is no sixth')
-        self.assertEqual(ch.FORM_PROFILE, {ch.RUNG7_FORM: Q, ch.RUNG8_FORM: RTC, ch.RUNG9_FORM: gpb.ROOT})
-        self.assertEqual(gpb.FORM_PROFILES, (Q, RTC, gpb.ROOT))
+        self.assertEqual(ch.ACK_FORMS, (ch.RUNG5_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM), 'rung 8 is the fourth; rung 9 (K17) is the fifth, rung 11 (K19) the sixth and there is no seventh')
+        self.assertEqual(ch.FORM_PROFILE, {ch.RUNG7_FORM: Q, ch.RUNG8_FORM: RTC, ch.RUNG9_FORM: gpb.ROOT, ch.RUNG11_FORM: gpb.SEP})
+        self.assertEqual(gpb.FORM_PROFILES, (Q, RTC, gpb.ROOT, gpb.SEP))
         self.assertEqual(ch.RUNG8_FORM[:3], ch.RUNG7_FORM, 'rung 8 is rung 7\'s box and word: the profile alone tells the two forms apart')
         self.assertEqual((m1.BOOT_ARGS[F], m1.BOOT_ARG_CPU_START[F], m1.RUNG6_BOX_S, m1.BOX_MAX_S), ('ACKPANIC-', 'ack', 120, 120), 'rung 8 asks rung 6\'s box (D5\'\') and rung 5\'s word')
         self.assertEqual(sorted(m1.BOOT_ARGS), sorted([P, F, W90, 'cpu_boot_timeout_secs=360']), 'one boot argument was added, by K17')
-        self.assertEqual(ch.LET_PANIC_FORMS_TEXT.count('--guest-profile'), 3)
+        self.assertEqual(ch.LET_PANIC_FORMS_TEXT.count('--guest-profile'), 4)
         self.assertEqual(gpb.mark_of(RTC), 'R-')
         self.assertEqual(ch.let_panic_form_ok('console', F, 120, 'ack', RTC), True)
         self.assertEqual([ch.let_panic_form_ok('console', F, 120, 'ack', None), ch.let_panic_form_ok('console', F, 60, 'ack', RTC), ch.let_panic_form_ok('console', W90, 120, 'ack', RTC),
@@ -191,7 +191,7 @@ class Form(unittest.TestCase):
 
 class Pair(unittest.TestCase):
     def test_rung_8_uses_rung_6s_pair_by_digest_and_the_table_is_keyed_by_form(self):
-        self.assertEqual(sorted(REAL_PAIRS), [F, W90, Q, RTC, gpb.ROOT])
+        self.assertEqual(sorted(REAL_PAIRS), [F, W90, Q, RTC, gpb.ROOT, gpb.SEP])
         self.assertEqual((REAL_PAIRS[RTC], REAL_PAIRS[Q]), (REAL_PAIRS[W90],) * 2, 'rungs 7 and 8 use rung 6\'s pair')
         self.assertEqual(REAL_PAIRS[RTC], (m1.ACK_MONITOR_SHA256, m1.ACK_REPORTER6_SHA256))
         self.assertEqual((m1.ACK_MONITOR_SHA256[:8], m1.ACK_REPORTER6_SHA256[:8]), ('bb34b970', '533d004c'), 'the pair of boots 26 and 27')

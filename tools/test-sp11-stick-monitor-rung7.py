@@ -112,12 +112,12 @@ class Form(unittest.TestCase):
 
     def test_the_form_is_the_third_of_a_closed_list_of_four_and_carries_the_one_profile(self):
         self.assertEqual((ch.RUNG7_FORM, m1.RUNG7_FORM, ch.RUNG7_PROFILE, gpb.QUIET, gpb.RUNG7_PROFILES), (('console', F, 120), ('console', F, 120), 'j700ap-26A428-m1-quiet', Q, (Q,)))
-        self.assertEqual(ch.ACK_FORMS, (ch.RUNG5_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM), 'rung 7 is the third, rung 8 (K16) the fourth and rung 9 (K17) the fifth: no sixth')
-        self.assertEqual(ch.FORM_PROFILE, {ch.RUNG7_FORM: Q, ch.RUNG8_FORM: gpb.RTC, ch.RUNG9_FORM: gpb.ROOT}, 'each profile belongs to its own form and to no other: rung 7\'s is quiet, rung 8\'s quiet-rtc, rung 9\'s quiet-rtc-acm')
+        self.assertEqual(ch.ACK_FORMS, (ch.RUNG5_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM), 'rung 7 is the third, rung 8 (K16) the fourth, rung 9 (K17) the fifth and rung 11 (K19) the sixth: no seventh')
+        self.assertEqual(ch.FORM_PROFILE, {ch.RUNG7_FORM: Q, ch.RUNG8_FORM: gpb.RTC, ch.RUNG9_FORM: gpb.ROOT, ch.RUNG11_FORM: gpb.SEP}, 'each profile belongs to its own form and to no other: rung 7\'s is quiet, rung 8\'s quiet-rtc, rung 9\'s quiet-rtc-acm, rung 11\'s quiet-rtc-acm-sep')
         self.assertEqual((m1.BOOT_ARGS[F], m1.BOOT_ARG_CPU_START[F], m1.RUNG6_BOX_S, m1.BOX_MAX_S), ('ACKPANIC-', 'ack', 120, 120), 'rung 7 asks rung 6\'s box (D5\'\') and rung 5\'s word')
         self.assertEqual(sorted(m1.BOOT_ARGS), sorted([P, F, W90, 'cpu_boot_timeout_secs=360']), 'one boot argument was added, by K17: nested_panic_max is in no form')
         self.assertNotIn('nested_panic_max', ' '.join(m1.BOOT_ARGS) + ch.LET_PANIC_FORMS_TEXT + str(gpb.NAMES))
-        self.assertEqual(ch.LET_PANIC_FORMS_TEXT.count('--guest-profile'), 3)
+        self.assertEqual(ch.LET_PANIC_FORMS_TEXT.count('--guest-profile'), 4)
         for form in ((120, 'console', 0, F, True, 'ack', Q), (60, 'console', 0, F, True, 'ack', None), (120, 'console', 0, W90, True, 'ack', None), (5, 'console', 0, P, True, 'stop', None),
                      (5, 'console', 0, P, False, 'stop', None), (5, 'console', 0, None, False, 'stop', None), (5, 'handed', 0, None, False, 'stop', None), (5, 'withheld', 0, None, False, 'stop', None),
                      (60, 'console', 0, F, True, 'ack', BASE)):
@@ -190,7 +190,7 @@ class Form(unittest.TestCase):
 
 class Pair(unittest.TestCase):
     def test_rung_7_uses_rung_6s_pair_by_digest_and_the_table_is_keyed_by_form(self):
-        self.assertEqual(sorted(REAL_PAIRS), [F, W90, Q, gpb.RTC, gpb.ROOT], 'the pairs are keyed by word, and rungs 7\'s, 8\'s and 9\'s by their profiles (rungs 7\'s and 8\'s word is rung 5\'s)')
+        self.assertEqual(sorted(REAL_PAIRS), [F, W90, Q, gpb.RTC, gpb.ROOT, gpb.SEP], 'the pairs are keyed by word, and rungs 7\'s, 8\'s, 9\'s and 11\'s by their profiles (rungs 7\'s and 8\'s word is rung 5\'s)')
         self.assertEqual(REAL_PAIRS[Q], REAL_PAIRS[W90], 'rung 7 uses rung 6\'s pair')
         self.assertNotEqual(REAL_PAIRS[Q], REAL_PAIRS[F], 'and not rung 5\'s')
         self.assertEqual(REAL_PAIRS[Q], (m1.ACK_MONITOR_SHA256, m1.ACK_REPORTER6_SHA256))

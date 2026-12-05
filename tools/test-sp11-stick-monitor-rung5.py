@@ -126,8 +126,8 @@ class Options(unittest.TestCase):
     def test_the_acknowledging_monitor_has_two_records_and_every_other_combination_is_a_named_refusal(self):
         self.assertEqual((ch.RUNG5_FORM, m1.RUNG5_FORM, m1.RUNG5_BOX_MAX_S, m1.DECIDED_BOX_S), (('console', F, 60), ('console', F, 60), 60, 5))
         self.assertEqual((m1.BOOT_ARG_CPU_START, m1.CPU_STARTS), ({P: 'stop', F: 'ack', W90: 'ack', 'cpu_boot_timeout_secs=360': 'ack'}, ('stop', 'ack')))
-        self.assertEqual((REAL_FORMS, ch.ACK_FORMS, m1.ACK_FORMS), ((('console', F, 60), ('console', W90, 120), ('console', F, 120), ('console', F, 120, ch.RUNG8_PROFILE), ch.RUNG9_FORM),) * 3,
-                         'the closed list: exactly these five forms (rung 8 is rung 7\'s box and word with a profile of its own, rung 9 the root form of K17)')
+        self.assertEqual((REAL_FORMS, ch.ACK_FORMS, m1.ACK_FORMS), ((('console', F, 60), ('console', W90, 120), ('console', F, 120), ('console', F, 120, ch.RUNG8_PROFILE), ch.RUNG9_FORM, ch.RUNG11_FORM),) * 3,
+                         'the closed list: exactly these six forms (rung 8 is rung 7\'s box and word with a profile of its own, rung 9 the root form of K17, rung 11 the root form with the SEP profile)')
         for word, box in ((F, 60), (W90, 120)):
             m1.check_options(7, False, box, 'console', 0, word, True, 'ack')
         m1.check_options(7, False, 5, 'console', 0, P, True, 'stop')        # rung 4's form is what it was
@@ -283,6 +283,7 @@ class Reader(unittest.TestCase):
         self.assertEqual(sorted(k for k in m1g.PANEL if 'let_panic' in k), ['console+cpu_boot_timeout_secs=120+let_panic', 'console+cpu_boot_timeout_secs=120+let_panic+j700ap-26A428-m1-quiet',
                                                                           'console+cpu_boot_timeout_secs=120+let_panic+j700ap-26A428-m1-quiet-rtc', 'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm',
                                                                           'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm+isc',
+                                                                          'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm-sep+isc',
                                                                           'console+cpu_boot_timeout_secs=90+let_panic',
                                                                           'console+cpus=1+let_panic'])
 

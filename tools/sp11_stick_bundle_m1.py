@@ -111,7 +111,7 @@ ACK_REPORTER5_SHA256 = 'ee86676001d89cf653af7bdddd797fef3c54d31b28ee42eb4a2d7aa6
 ACK_REPORTER6_SHA256 = '533d004c27a11da964048aba34fa5a4a32309f0761c100b0959400d099c40368'
 ACK_PAIRS = {RUNG5_FORM[1]: (ACK_MONITOR_SHA256, ACK_REPORTER5_SHA256), RUNG6_FORM[1]: (ACK_MONITOR_SHA256, ACK_REPORTER6_SHA256),
              ch.RUNG7_PROFILE: (ACK_MONITOR_SHA256, ACK_REPORTER6_SHA256), ch.RUNG8_PROFILE: (ACK_MONITOR_SHA256, ACK_REPORTER6_SHA256),
-             ch.RUNG9_PROFILE: (ROOT_CARRY_MONITOR_SHA256, ROOT_CARRY_REPORTER_SHA256)}
+             ch.RUNG9_PROFILE: (ROOT_CARRY_MONITOR_SHA256, ROOT_CARRY_REPORTER_SHA256), ch.RUNG11_PROFILE: (ROOT_CARRY_MONITOR_SHA256, ROOT_CARRY_REPORTER_SHA256)}
 
 
 def check_pair_form(cpu_start, boot_arg, monitor_sha256, reporter_sha256, profile=None):
@@ -171,9 +171,9 @@ def check_options(stores, gic_stop, time_box_s, panel=None, hvc_calls=None, boot
         raise ch.Refused('OPTIONS_BAD', '--m1-run stores in all three classes: --stores must include ram, el2_sysreg and gic')
     if gic_stop:
         raise ch.Refused('OPTIONS_BAD', '--m1-run and --gic-stop are two kinds of record: give one')
-    if not 1 <= time_box_s <= (ROOT_CARRY_BOX_MAX_S if profile == ch.RUNG9_PROFILE else BOX_MAX_S):
+    if not 1 <= time_box_s <= (ROOT_CARRY_BOX_MAX_S if profile in ch.ROOT_PROFILES else BOX_MAX_S):
         raise ch.Refused('OPTIONS_BAD', f'--m1-run: the wrapper refuses a time box outside 1 to {BOX_MAX_S} s before it calls the monitor (SP11_STICK_MONITOR_BOX_MAX_S), '
-                                        f'{ROOT_CARRY_BOX_MAX_S} s for the root-carry pair of rung 9 (--guest-profile {ch.RUNG9_PROFILE})')
+                                        f'{ROOT_CARRY_BOX_MAX_S} s for the root-carry pair of rungs 9 and 11 (--guest-profile {ch.RUNG9_PROFILE} or {ch.RUNG11_PROFILE})')
     if panel is not None and (panel not in D9_PANELS or hvc_calls != 0):
         raise ch.Refused('OPTIONS_BAD', f'--m1-run with real: D9 admits --panel withheld (the first choice), --panel handed (the second) or --panel console (the panel '
                                         f'as the kernel\'s console), each with --sptm-hvc-calls 0 (a stock kernel), and this record is written for no other choice; '
