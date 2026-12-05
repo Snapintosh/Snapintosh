@@ -5,7 +5,7 @@ The M1 monitor backs 120 device models and no more of the J700 tree. A kernel th
 used a catch-all: it WITHDREW the nodes that nothing backs (probes/deferred.py) and the kernel never attaches to them. Each ROOT SET below is one tuple of such
 roots, with the function declarations that go with them; a profile of the MENU is the base board j700ap-26A428 plus a fixed union of whole sets. A profile is a virtual
 board description: it changes the device tree and, with it, the one boot_args word that holds the tree's length. No device model, PARAMS word or monitor byte
-changes (tools/test-sp11-m1-guest-profile.py, with the kernelcache), except in a profile of RTC_MENU or ROOT_MENU, which bind the PMU's real-time clock (ROOT_MENU's also selects the credential manager's software mode). Nothing here says that a
+changes (tools/test-sp11-m1-guest-profile.py, with the kernelcache), except in a profile of RTC_MENU or ROOT_MENU, which bind the PMU's real-time clock (ROOT_MENU's also selects the credential manager's software mode), and in the one of SEP_MENU, which adds the A16 chain's virtual SEP service and its preload (docs/SP11-VIRTUAL-SEP.md). Nothing here says that a
 withdrawn device is unneeded on the SP11: the A16 evidence for a root is a comment of the A16 chain, which is INFERRED for this unit.
 
 The clock binding (RTC_MENU) is the A16 chain's own (-bootfb-rtc): the SPMI controller model of nub-spmi0 serves the PMU's counter and its two offset fields instead of an
@@ -119,9 +119,26 @@ def bind_rtc(profile):
     return replace(profile, spmi_boot=tuple(replace(spec, rtc=True) if spec.node == RTC_NODE else spec for spec in profile.spmi_boot))
 
 
-def compose(name, chosen, base=BASE, rtc=False, acm=False):
-    """`base` plus the whole sets `chosen`, in canonical order whatever the order given, with the clock bound when `rtc` and the credential manager's software mode when `acm`. MenuError
-    'unknown' for a name that is no set and 'needs' for a set whose needs are not all chosen."""
+def bind_sep(profile):
+    """`profile` with the A16 chain's own virtual SEP service (J700_26A428_SEP_PRELOAD): the ASC frontend with its reply transport, ROM status, service bootstrap and the ordinary-recovery
+    `pnon` endpoint (the answer to BootPolicy command 0x3e), and the unchanged 26A428 SEP firmware as the preload that the monitor's SEP ROM model requires (probes/xnuboot/prepare.c refuses a
+    SEP ASC service flag without it, -25). Nothing else of the chain's profile is taken: no clpc root, no other node, no other model. The objects are the chain's, never retyped."""
+    if profile.sep_asc != BASE.sep_asc or profile.sep_preload is not None or profile.firmware != BASE.firmware:
+        raise RuntimeError(f'{profile.name} is not a profile without the virtual SEP')
+    chain = gp.J700_26A428_SEP_PRELOAD
+    return replace(profile, sep_asc=replace(profile.sep_asc, reply_transport=chain.sep_asc.reply_transport, rom_status=chain.sep_asc.rom_status,
+                                            service_bootstrap=chain.sep_asc.service_bootstrap, pnon_recovery=chain.sep_asc.pnon_recovery),
+                   firmware=chain.firmware, sep_preload=chain.sep_preload)
+
+
+def sep_of(profile, base=BASE):
+    """True when `profile` carries the virtual SEP, that is, when its SEP fields are not the base board's. Whether they are exactly bind_sep's is sets_of's check."""
+    return (profile.sep_asc, profile.sep_preload, profile.firmware) != (base.sep_asc, base.sep_preload, base.firmware)
+
+
+def compose(name, chosen, base=BASE, rtc=False, acm=False, sep=False):
+    """`base` plus the whole sets `chosen`, in canonical order whatever the order given, with the clock bound when `rtc`, the credential manager's software mode when `acm` and the virtual SEP
+    service when `sep`. MenuError 'unknown' for a name that is no set and 'needs' for a set whose needs are not all chosen."""
     chosen = set(chosen)
     if missing := sorted(chosen - set(ORDER)):
         raise MenuError('unknown', f'no root set {missing[0]!r}')
@@ -136,7 +153,8 @@ def compose(name, chosen, base=BASE, rtc=False, acm=False):
     composed = replace(base, name=name, deferred_subtrees=base.deferred_subtrees + tuple(r for n in order for r in ROOT_SETS[n].roots),
                        deferred_functions=kept + tuple(f for n in order for f in ROOT_SETS[n].functions))
     composed = bind_rtc(composed) if rtc else composed
-    return replace(composed, acm_software_mode=True) if acm else composed
+    composed = replace(composed, acm_software_mode=True) if acm else composed
+    return bind_sep(composed) if sep else composed
 
 
 def rtc_of(profile, base=BASE):
@@ -164,9 +182,9 @@ def sets_of(profile, base=BASE):
             chosen.append(name)
         elif len(absent) < len(s.roots) + len(s.functions):
             raise MenuError('split', f'root set {name} is only partly withdrawn: {absent[0]}{" and others" if len(absent) > 1 else ""} stay{"s" if len(absent) == 1 else ""} published')
-    if profile != compose(profile.name, chosen, base, rtc=rtc_of(profile, base), acm=acm_of(profile, base)):
+    if profile != compose(profile.name, chosen, base, rtc=rtc_of(profile, base), acm=acm_of(profile, base), sep=sep_of(profile, base)):
         raise MenuError('shape', f'{profile.name} is not {base.name} and the whole root sets {", ".join(chosen) or "(none)"}{" with the clock bound at " + RTC_NODE if rtc_of(profile, base) else ""}'
-                                 f'{" and the credential manager in software mode" if acm_of(profile, base) else ""}')
+                                 f'{" and the credential manager in software mode" if acm_of(profile, base) else ""}{" and the virtual SEP service" if sep_of(profile, base) else ""}')
     return tuple(chosen)
 
 
@@ -195,11 +213,18 @@ ROOT_MENU = {
     PREFIX + 'quiet-rtc-acm': ('accel', 'audio'),
 }
 ROOT_PROFILES = {name: compose(name, sets, rtc=True, acm=True) for name, sets in ROOT_MENU.items()}
+# The profile of the virtual SEP (EXPERIMENTAL, host only; docs/SP11-VIRTUAL-SEP.md): the profile of the root mount with the A16 chain's `pnon` endpoint and the SEP preload and
+# nothing else. Boot 32 (rung 10) stopped in bs-early-tasks, which waits without a timeout for the endpoint `sep-endpoint,pnon` (BootPolicy::getSEPEndpoint; INFERRED, files/boot32-writelock-report.md of
+# the session). No record text exists for it, so the stick builder admits it to `root-guest` only.
+SEP_MENU = {
+    PREFIX + 'quiet-rtc-acm-sep': ('accel', 'audio'),
+}
+SEP_PROFILES = {name: compose(name, sets, rtc=True, acm=True, sep=True) for name, sets in SEP_MENU.items()}
 
 
 def binds_clock(name):
-    """True for a profile that holds the clock model, which the loader builds unseeded and `seeded` seeds: RTC_MENU and ROOT_MENU, and no other."""
-    return name in RTC_MENU or name in ROOT_MENU
+    """True for a profile that holds the clock model, which the loader builds unseeded and `seeded` seeds: RTC_MENU, ROOT_MENU and SEP_MENU, and no other."""
+    return name in RTC_MENU or name in ROOT_MENU or name in SEP_MENU
 
 def seed(models):
     """`models` (a loader's device_models) with the one clock model seeded at RTC_EPOCH_US. ValueError, from probes/devicemodel.py seed_rtc_models, unless exactly one unseeded
@@ -216,7 +241,7 @@ def seeded(models):
 def register():
     """Add the profiles of the menu, of RTC_MENU and of ROOT_MENU to guestprofile.PROFILES, where the loader's configure_guest finds them; returns them. Idempotent. Only the M1 stick builder calls it
     (tools/sp11_stick_bundle_profile.py): probes/guestprofile.py does not import this file, so the A16 route, whose tools copy and hash that file alone, never sees the menu."""
-    registered = {**MENU_PROFILES, **RTC_PROFILES, **ROOT_PROFILES}
+    registered = {**MENU_PROFILES, **RTC_PROFILES, **ROOT_PROFILES, **SEP_PROFILES}
     for name, profile in registered.items():
         if gp.PROFILES.setdefault(name, profile) is not profile:
             raise RuntimeError(f'{name} is registered with another profile')

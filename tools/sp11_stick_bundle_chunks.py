@@ -45,6 +45,7 @@ RUNG8_FORM = (*RUNG7_FORM, RUNG8_PROFILE)
 # quiet-rtc-acm (the clock bound and the credential manager's software mode). Its guest is the 1.9 GB one of tools/sp11_stick_bundle_root.py, so GUEST.DAT is written as a stream.
 RUNG9_PROFILE = 'j700ap-26A428-m1-quiet-rtc-acm'
 RUNG9_FORM = ('console', 'cpu_boot_timeout_secs=360', 300, RUNG9_PROFILE)
+RUNG9_SEP_PROFILE = RUNG9_PROFILE + '-sep'     # rung 9's profile with the virtual SEP service (probes/guestprofile_m1.py SEP_MENU): in no form of ACK_FORMS, built by root-guest only
 RUNG9_RAM_MIB = 6144            # the guest's RAM of the form: the proposal of docs/SP11-STICK-ROOT.md, which leaves 4,131 MiB of it free after the 1.86 GiB RAM disk
 ACK_FORMS = (RUNG5_FORM, RUNG6_FORM, RUNG7_FORM, RUNG8_FORM, RUNG9_FORM)
 FORM_PROFILE = {RUNG7_FORM: RUNG7_PROFILE, RUNG8_FORM: RUNG8_PROFILE, RUNG9_FORM: RUNG9_PROFILE}   # the guest profile of each form that carries one; every other form has the base board's
@@ -53,9 +54,12 @@ LET_PANIC_FORMS_TEXT = (f'--panel {LET_PANIC_FORM[0]} --boot-arg {LET_PANIC_FORM
                                       for form in ACK_FORMS))
 
 
-def let_panic_form_ok(panel, boot_arg, box_s, cpu_start='stop', profile=None, any_profile=False):
+def let_panic_form_ok(panel, boot_arg, box_s, cpu_start='stop', profile=None, any_profile=False, root_guest=False):
     """True when --panel, --boot-arg, --time-box-s and the guest profile are those of a record that sets let_panic for this CPU-start choice; `box_s` None leaves the box out (the
-    label's check) and `any_profile` the profile out (the caller that names a missing or a surplus profile as its own refusal). None is the base board, as is its own name."""
+    label's check) and `any_profile` the profile out (the caller that names a missing or a surplus profile as its own refusal). None is the base board, as is its own name. `root_guest` is
+    set by the root-guest command alone (no record, no bundle): it reads the virtual-SEP profile of rung 9's form as rung 9's profile, so that the guest of that form is built with let_panic."""
+    if root_guest and profile == RUNG9_SEP_PROFILE:
+        profile = RUNG9_PROFILE
     if cpu_start == 'ack':
         return any((panel, boot_arg) == form[:2] and (box_s is None or box_s == form[2]) and (any_profile or (profile or GUEST_PROFILE_DEFAULT) == FORM_PROFILE.get(form, GUEST_PROFILE_DEFAULT))
                    for form in ACK_FORMS)
@@ -188,10 +192,25 @@ def split_zero(kind, start, data):
     return out + ([dict(kind=kind, dest=start + at, data=data[at:])] if at < len(data) else [])
 
 
+def cut_at(runs, at):
+    """`runs` with the one that spans `at` cut there. A SEP preload ends where the RAM disk begins and abuts it, so flatten() joins the two (one kind, no gap); the disk's chunks must start
+    at its range (tools/sp11_stick_bundle_root.py root_chunks). A run that does not span `at`, and `at` None, change nothing, so a guest without a preload is chunked as it always was."""
+    out = []
+    for start, kind, data in runs:
+        if at is not None and start < at < start + len(data):
+            head, tail = data[:at - start], data[at - start:]
+            if isinstance(head, src.Source) and len(head) < src.STREAM_RUN_MIN:
+                head = head.read_at(0, len(head))
+            out += [(start, kind, head), (at, kind, tail)]
+        else:
+            out.append((start, kind, data))
+    return out
+
+
 def chunks_from_built(built, lay):
     """The chunks of GUEST.DAT in ascending order. A run held as a Source (the root image of a RAM-disk guest, src.STREAM_RUN_MIN or more) is cut by src.split_run under what
     the table has left after the other runs; every other run is cut as it always was."""
-    runs = pad_runs(flatten(gather(built, lay)))
+    runs = cut_at(pad_runs(flatten(gather(built, lay))), (built.get('ramdisk_range') or (None,))[0])
     lazy = [r for r in runs if isinstance(r[2], src.Source)]
     if not lazy:
         return [c for start, kind, data in runs for c in split_zero(kind, start, data)]
@@ -350,7 +369,7 @@ def real_built(a, xb, place, facts):
         except ValueError as error:
             raise Refused('BUILT_SHAPE', f'the real-time clock model cannot be seeded: {error}') from None
     if getattr(a, 'let_panic', False):      # the monitor's PARAMS word let_panic: set for the records of LET_PANIC_FORM and ACK_FORMS, which the caller's option check has already held it to
-        if not let_panic_form_ok(a.panel, boot_arg, a.time_box_s, getattr(a, 'cpu_start', 'stop'), getattr(a, 'guest_profile', None)):
+        if not let_panic_form_ok(a.panel, boot_arg, a.time_box_s, getattr(a, 'cpu_start', 'stop'), getattr(a, 'guest_profile', None), root_guest=getattr(a, 'root_guest', False)):
             raise Refused('LET_PANIC_REFUSED', f'let_panic is for {LET_PANIC_FORMS_TEXT} only')
         built['let_panic'] = True
     if getattr(a, 'rtc_epoch_us', None) is not None:        # the A16 route seeds the virtual RTC at upload (probes/run.py); a stick has no upload, so the epoch is baked into PARAMS here

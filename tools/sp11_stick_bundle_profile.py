@@ -27,16 +27,17 @@ ch.KNOWN_REFUSALS.update(REFUSALS)
 menu.register()         # the loader's configure_guest looks a profile up in guestprofile.PROFILES
 DEFAULT = ch.GUEST_PROFILE_DEFAULT
 assert DEFAULT == menu.BASE.name        # the literal of sp11_stick_bundle_chunks.py is the loader's own default, which this file does not import
-NAMES = (DEFAULT, *menu.MENU, *menu.RTC_MENU, *menu.ROOT_MENU)    # the whole list: nothing that probes/guestprofile.py registers for the A16 route is admitted
+NAMES = (DEFAULT, *menu.MENU, *menu.RTC_MENU, *menu.ROOT_MENU, *menu.SEP_MENU)    # the whole list: nothing that probes/guestprofile.py registers for the A16 route is admitted
 # What a pinned label carries for each profile, after the marker of the guest's other choices (m1.pinned_label): two characters, so that M1RUN-LETPANIC- (15) and the mark
 # leave a facts label of six (RUNG10). Every non-default profile is the quiet board and what it adds: Q quiet, A +aop, D +dcp (with dcpext), V +ave, C +clpc, U +usb,
 # S +smc (the smc/btm unit with the three sets it needs), X all of them but clpc and usb, R quiet and the PMU's real-time clock (RTC_MENU).
-MARKS = dict(zip(NAMES, ('', 'Q-', 'A-', 'D-', 'V-', 'C-', 'U-', 'S-', 'X-', 'R-', 'M-')))
+MARKS = dict(zip(NAMES, ('', 'Q-', 'A-', 'D-', 'V-', 'C-', 'U-', 'S-', 'X-', 'R-', 'M-', 'P-')))      # M the root mount (RAM-disk root, ACM software mode), P that and the virtual SEP service
 assert len(set(MARKS.values())) == len(MARKS) == len(NAMES)
 MARK_CHARS = 2
 QUIET = NAMES[1]                        # j700ap-26A428-m1-quiet: the profile of rung 7's record (RUNG7_PROFILES)
 RTC = NAMES[9]                          # j700ap-26A428-m1-quiet-rtc: the profile of rung 8's record, the quiet board with the PMU's clock bound (RUNG8_PROFILES)
 ROOT = NAMES[10]                        # j700ap-26A428-m1-quiet-rtc-acm: the profile of rung 9's record, quiet-rtc with the credential manager's software mode (ROOT_MENU), which only a build with a RAM-disk root takes
+SEP = NAMES[11]                         # j700ap-26A428-m1-quiet-rtc-acm-sep: the root mount with the virtual SEP's `pnon` service; in no form, so `root-guest` builds it and no record or bundle does (check_form refuses it)
 RUNG7_PROFILES = (QUIET,)               # the profiles that the form of rung 7 admits: a profile record carries a prediction and its falsifiers for the roots that the profile withdraws
                                         # (docs/SP11-M1-GUEST-PROFILES.md section 5), and that text exists for this one; the others stay in the menu until theirs does
 RUNG8_PROFILES = (RTC,)                 # the profiles that the form of rung 8 admits: the same text with the clock's prediction and falsifiers (section 7 of that document)
@@ -123,6 +124,16 @@ def read_back(xb, built, name, root=None):
     from appledt import DeviceTree
     profile = gp.get_profile(name)
     added = root_additions(root) if root is not None else {}
+    if profile.sep_preload is not None:
+        # The preload's two additions (probes/seppreload.py prepare) are made after the tree is generated: expected exactly where the loader says it put the payload, and only then.
+        import seppreload
+        extent = built.get('sep_preload_range')
+        if not extent:
+            raise ch.Refused('GUEST_PROFILE_READBACK', f'{name}: the profile has a SEP preload and the loader built none')
+        added.setdefault(seppreload.MEMORY_MAP, {})['SEPFW'] = struct.pack('<QQ', *extent)
+        added.setdefault(profile.sep_preload.node, {})['sepfw-loaded'] = b''
+    elif built.get('sep_preload_range'):
+        raise ch.Refused('GUEST_PROFILE_READBACK', f'{name}: the loader placed a SEP preload that the profile does not select')
 
     def fail(detail):
         raise ch.Refused('GUEST_PROFILE_READBACK', f'{name}: {detail}')
@@ -183,7 +194,7 @@ def read_back(xb, built, name, root=None):
         fail(f'the PARAMS chunk cannot be made again from the device models ({type(error).__name__})')
     if bytes(built.get('chunks', {}).get(xb.PARAMS_PA, b'')) != bytes(params):
         fail('the PARAMS chunk is not the serialisation of the device models')
-    if name in FORM_PROFILES:
+    if name in (*FORM_PROFILES, SEP):
         base_roots = [spec.node for spec in gp.get_profile(DEFAULT).deferred_subtrees]
         base_gone = {n for n in before.nodes if any(n == r or n.startswith(r + '/') for r in base_roots)}
         try:

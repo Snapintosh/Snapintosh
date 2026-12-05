@@ -241,8 +241,9 @@ def form_boot_arg(box_s, wait_s):
 
 
 def is_form(a):
-    """True when the build `a` is the one of rung 9 (its guest profile): then its guest is the form's (let_panic data, the acknowledging monitor, the form's word, the clock seeded by the profile)."""
-    return getattr(a, 'guest_profile', None) == ch.RUNG9_PROFILE
+    """True when the build `a` is the one of rung 9 (its guest profile) or its virtual-SEP variant: then its guest is the form's (let_panic data, the acknowledging monitor, the form's word, the clock seeded by the profile)."""
+    import sp11_stick_bundle_profile as gpb
+    return getattr(a, 'guest_profile', None) in (ch.RUNG9_PROFILE, gpb.SEP)
 
 
 def real_guest(a, xb, place, facts, profile):
@@ -389,6 +390,7 @@ def run(a, kind):
             if a.rtc_epoch_us is not None:
                 raise Refused('ROOT_RTC', f'--guest-profile {profile} seeds its own clock (the menu\'s RTC_EPOCH_US): a second seed would leave no unseeded clock to seed (--rtc-epoch-us)')
             a.panel, a.sptm_hvc_calls, a.boot_arg, a.let_panic, a.cpu_start = 'console', 0, words, True, 'ack'
+            a.root_guest = True     # chunks.let_panic_form_ok: this command alone reads the virtual-SEP profile as rung 9's form
         else:
             a.panel, a.sptm_hvc_calls, a.boot_arg, a.let_panic, a.cpu_start = 'console', 0, words, False, 'stop'
         built, root_range, nodes, spec = real_guest(a, xb, place, facts, profile)
