@@ -3335,7 +3335,7 @@ class Document(unittest.TestCase):
     def section_28_problems(cls, text):
         """What is wrong with section 28, boot 32 (M1 rung 10: `mount-phase-1` passed with the ISC, `launchd` ran to `rc.cdrom`, seven `disk1: device is write locked.` lines, the monitor's watchdog at 300.65 s; the diagnosis is a host
         note: the write lock VERIFIED, the stall INFERRED), or with the places that count on it; an empty list is a pass."""
-        body = text.split('## 28. Result of boot 32', 1)[1].split('## Appendix A.', 1)[0]
+        body = text.split('## 28. Result of boot 32', 1)[1].split('## 29. Result of boot 33', 1)[0].split('## Appendix A.', 1)[0]
         flat = ' '.join(body.split())
         problems = []
         pages = re.findall(r'```text\n(.*?)```', body, re.S)
@@ -3400,13 +3400,130 @@ class Document(unittest.TestCase):
                        ('is a candidate and not a plan (no record, no approval, nothing built) | 28 |', 'is the plan (a record and an approval exist) | 28 |'))
         marker = '## 28. Result of boot 32'
         head, rest = self.text.split(marker, 1)
-        limit = rest.index('## Appendix A.')
+        limit = rest.index('## 29. Result of boot 33')
         for old, new in body_seeds:
             self.assertIn(old, rest[:limit], f'the seed {old!r} no longer matches the text: fix the seed, not the check')
             self.assertTrue(self.section_28_problems(head + marker + rest.replace(old, new, 1)), f'a seeded fault went unseen: {old!r} -> {new!r}')
         for old, new in place_seeds:
             self.assertIn(old, head, f'the seed {old!r} no longer matches the text: fix the seed, not the check')
             self.assertTrue(self.section_28_problems(head.replace(old, new, 1) + marker + rest), f'a seeded fault went unseen: {old!r} -> {new!r}')
+
+    @classmethod
+    def section_29_problems(cls, text):
+        """What is wrong with section 29, boot 33 (M1 rung 11, the virtual SEP: `bs-early-tasks` returned, `launchd` ran to its daemons, a kernel panic about 74 s into the call (a 15 s endpoint timeout, then a nested `REQUIRE fail: !booted` in
+        the SEP user client's chip-serial-number method), the monitor's watchdog at 300.65 s; the film is BLURRY and has NOT READ parts, the diagnosis is a host note: code VERIFIED, link INFERRED), or with the places that count on it; an empty list is a pass."""
+        body = text.split('## 29. Result of boot 33', 1)[1].split('## Appendix A.', 1)[0]
+        flat = ' '.join(body.split())
+        problems = []
+        pages = re.findall(r'```text\n(.*?)```', body, re.S)
+        if [len(page.splitlines()) for page in pages] != [7, 15]:
+            return ['the blocks of boot 33 are not the identity lines (7 lines) and the monitor lines (15 lines)']
+        for line in ('CHUNKS TOTAL=348 COPIED=348 HASHED=181 BYTES_COPIED=3119085120 BYTES_HASHED=1933104256', 'TICKS HZ=19200000 PLACED=40410 COPIED=506765664 HASHED=762664974', 'GUEST.DAT BASE=0XF8CC6C000 BYTES=1933128512',
+                     'VERDICTS PIN=OK GUEST=OK POLICY=0X3 LINES=29', 'PAYLOAD DONE INDEX=1 RETURN=0X0 STACK=OK LOADS=1 FAULTS=0 REFUSED=0 LINES=40 DROPPED=0'):
+            if line not in pages[0]:
+                problems.append(f'the identity lines of boot 33 lost {line!r}')
+        for line in ('MON RET=0X0 STATUS=0X0 ENTERED=1 TICKS=5772532003 STACK=20592/262144', 'MON STOP WATCHDOG PC=0XFFFFFE000C148998 A=0X96000047 B=0XFFFFFEAA71A37CA8 C=0XFFFFFE000B86E8BC', 'MON EXIT PC=0XFFFFFE000C148998 SPSR=0X604003C5 ESR=0X0 FAR=0X0',
+                     'MON COUNTS EVENTS=512 TRAPS=7167495 ABORTS=0 STEPS=427793 CALLS=491602 DROPPED=13013836', 'MON TIM IRQS=19778 ASSERTS=32229 CLEARS=32228 VECTORS=12376 CTL=0X5 MORE=4',
+                     'MON CNT MAPS=202481 MAPFAIL=0 DISP=0 PANIC=12 UNDEF=0 MAPOUT=56922 LOGDROP=13013836', 'MON CNT CONDROP=16308 RNGDROP=6648 MAPDEV=995 MMIORD=21215 MMIOWR=17342 UARTTX=17332',
+                     'MON CON NESTED PANIC DETECTED - ENTRY COUNT: 2 PANIC_CALLER: 0XFFFFFE000', 'MON IMAGE OFF=0X20000 BYTES=317391 SHA=0X53A239F963E99DF BOX_S=300 ESF=0X0 GPUF=0X0'):
+            if line not in pages[1]:
+                problems.append(f'the monitor lines of boot 33 lost {line!r}')
+        for phrase in ('Boot 33 is the tenth run of the SP11 monitor entry', 'THE REPORT PAGE IS ON IT', 'every 0 or 8 in a hexadecimal value below is as read and can be wrong', 'NOT READ, not read from any frame (UNKNOWN)',
+                       'a machine OCR over frames at 2 a second from 108 s to 192 s found none of the SEP, `pnon` or panic words', "`OF=1844` is the file's 1,933,128,512 bytes in MiB rounded up", "0.08 s and 0.12 s above boot 32's 26.31 s and 39.60 s",
+                       'so `bs-early-tasks` returned and `launchd` started the next boot task, `init-with-data-volume`, which boot 32 never printed', 'The literal line `Early boot complete. Continuing system boot.` is NOT READ',
+                       'and which is UNKNOWN (the wall', '`Timed out waiting 15000000000 ns for endpoint 0x7?617273`', 'which text is entry 1 and which the nested one is read from the order of the redraw frames, not from a clean reading',
+                       'Nested panic detected - entry count: 4', 'about 226 s (arithmetic; the loop is INFERRED from the screen and `SPSR`)', "`PANIC=12` is the page's own count of monitor-seen panic-class events (the meaning is INFERRED",
+                       '`MMIOWR` minus `UARTTX` is 10 in both boots (arithmetic)', 'a 0 would give `pars`, and `pnon` is `0x706e6f6e`', 'Which kext printed the timeout line, and whether the BootPolicy source reference on the same frames belongs to it, are not settled',
+                       '**The nested panic is not explained (UNKNOWN).**', 'The two readings of the slide disagree and are not reconciled here', 'That the panic on the panel is this wait is INFERRED', 'The same note finds three more places that need the xART endpoint',
+                       '**RUNG 11 SEP PANIC**', 'met only in part', "M1's own verdict (5a) is the coordinator's; the rows read as boot 32's did: M1 PASSED", 'holds on the unit (OBSERVED, BLURRY): it returned, and `launchd` went on to its early boot tasks and daemons',
+                       "none seen on the frames read: the count is not seven and the time is not boot 32's", 'the process that made the call, which kext printed the timeout line, and why the panic nests and repeats',
+                       'the first `panic(cpu` line, the process of the panicked task and the exact wording of the first panic', 'Nothing is authorised by this section', "go from 7 to 15 (the xART service added: the A16 chain's own `xars_refusal`)",
+                       'it has NOT RUN', 'The xART service has never run on the unit and every statement about what it does there is INFERRED', 'Hardware: boots 1 to 33 only; rung 12 staged, not run'):
+            if phrase not in flat:
+                problems.append(f'section 29 lost {phrase[:70]!r}')
+        if re.search(r'[0-9A-Fa-f]{32,}|[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}|(?<!System)/Volumes/', body) or any(prefix in body for prefix in ('/' + 'Users' + '/', '/' + 'home' + '/', 'IMG_', 'BuildRoots')):
+            problems.append('a digest, an identifier or a private path in section 29')
+        for context in re.findall(r'VERIFIED.{0,70}', flat):
+            if not re.search(r'host|read|source|arithmetic|code|kernelcache|disassembly|note|tree', context):
+                problems.append(f'a VERIFIED in section 29 that is not a host fact: {context!r}')
+        if re.search(r'desktop|userspace boots|is stable|stability is|macOS boots', flat.replace('and that macOS boots', '').replace('a desktop, performance', ''), re.I) or re.search(r'VERIFIED on the unit|boot 33 (proves|shows that macOS)', flat):
+            problems.append('section 29 claims more than a panic of the guest after `bs-early-tasks` returned')
+        for sub, nxt in (('### 29.1', '### 29.2'), ('### 29.2', '### 29.3'), ('### 29.3', '### 29.4'), ('### 29.4', '### 29.5'), ('### 29.7', '### 29.8')):
+            for row in body.split(sub, 1)[1].split(nxt, 1)[0].splitlines():
+                if row.startswith('| ') and row.count('|') >= 4 and not row.startswith(('| ---', '| What', '| Film', '| Time', '| Result', '| Prediction')) and not re.search(r'OBSERVED|VERIFIED|INFERRED|UNKNOWN|NOT RUN|NOT READ|BLURRY', row.rsplit('|', 2)[-2]):
+                    problems.append(f'a row of {sub[4:]} has no label: {row[:50]!r}')
+        whole = ' '.join(text.split())
+        for place, needle in (('the top paragraph', 'Boot 33 (2026-12-05, section 29) ran rung 11, the third root-mount form, with the virtual SEP'), ('the top paragraph', 'the first panic string and the calling process are NOT READ'),
+                              ('the top paragraph', 'hardware: boots 1 to 33 only; rung 12 staged, not run'), ('item 25 of section 1', '25. **Boot 33 (2026-12-05; section 29; one film of 421.89 s that holds the report page, most of its text BLURRY; OBSERVED, one unit, one boot)'),
+                              ('item 25 of section 1', 'the first panic string, the process that made the call and the reason the panic nests are UNKNOWN'),
+                              ('item 25 of section 1', 'Rung 12, the same guest with the xART service (PARAMS word 1050 from 7 to 15, nothing else), has an approved record and is staged: NOT RUN'),
+                              ('the evidence summary', 'rung 12 (the xART service, PARAMS word 1050 from 7 to 15) is staged with an approved record and NOT RUN | 29 |')):
+            if needle not in whole:
+                problems.append(f'{place} does not count on boot 33')
+        return problems
+
+    BOOT_33_PLACES = (('STATUS.md', 'Hardware: boots 1 to 33 only; rung 12 staged, not run'), ('STATUS.md', 'The tenth run of the monitor entry followed boot 32 (2026-12-05, boot 33, M1 rung 11'),
+                      ('STATUS.md', "the first panic's wording and the calling process are NOT READ"), ('STATUS.md', '| SP11 rung 11 (boot 33), rung 12 (the xART service) and the virtual SEP | EXPERIMENTAL; one run on the unit'),
+                      ('STATUS.md', 'The first panic string, the process that made the call and the reason the panic nests are UNKNOWN'), ('STATUS.md', 'it has NOT RUN, and the xART service has never run on the unit (UNKNOWN)'),
+                      ('SP11-AFTER-ISC.md', "**Result of boot 33 (rung 11, the rung 10 guest with the virtual SEP's `pnon` service and the SEP firmware as a preload; OBSERVED, one unit, one boot"),
+                      ('SP11-AFTER-ISC.md', 'Hardware: boots 1 to 33 only; rung 12 staged, not run'), ('SP11-AFTER-ISC.md', "the first panic's wording and the calling process are NOT READ"),
+                      ('SP11-AFTER-ISC.md', 'Rung 12 adds the xART service (flags 7 to 15) and is staged with an approved record: NOT RUN'),
+                      ('SP11-VIRTUAL-SEP.md', 'hardware: boots 1 to 33 only; rung 12 staged, not run'), ('SP11-VIRTUAL-SEP.md', '## 7. Boot 33: what rung 11 showed, and what rung 12 expects'),
+                      ('SP11-VIRTUAL-SEP.md', 'the xART service has never run on the unit'), ('SP11-VIRTUAL-SEP.md', "The first panic's wording and its order against the nested one"),
+                      ('SP11-VIRTUAL-SEP.md', 'That the panic on the panel is this wait is INFERRED'), ('SP11-VIRTUAL-SEP.md', 'It has NOT RUN.'))
+
+    @classmethod
+    def section_29_places_problems(cls, texts):
+        """What is wrong with the other documents that count on boot 33 (STATUS.md, SP11-AFTER-ISC.md and SP11-VIRTUAL-SEP.md, whitespace-collapsed); an empty list is a pass."""
+        problems = []
+        for name, needle in cls.BOOT_33_PLACES:
+            if needle not in texts[name]:
+                problems.append(f'{name} does not carry {needle[:60]!r}')
+        return problems
+
+    def test_section_29_keeps_the_facts_of_boot_33(self):
+        """Section 29 records boot 33 (M1 rung 11): the SEP service worked far enough for `bs-early-tasks` to return and `launchd` to reach its daemons, then a nested GetCPSN `REQUIRE !booted` panic, the first panic string, the process and the
+        nesting stay UNKNOWN, the film is BLURRY, the diagnosis is code VERIFIED and the link INFERRED, rung 12 is staged and NOT RUN, no digest or private path is printed; each seeded fault must be found."""
+        self.assertEqual(self.section_29_problems(self.text), [])
+        body_seeds = (('Boot 33 is the tenth run of the SP11 monitor entry', 'Boot 33 is the eleventh run of the SP11 monitor entry'),
+                      ('THE REPORT PAGE IS ON IT', 'THE REPORT PAGE IS NOT ON IT'),
+                      ('`OF=1844` is the file', '`OF=1838` is the file'),
+                      ('so `bs-early-tasks` returned and `launchd` started the next boot task', 'so `bs-early-tasks` did not return and `launchd` started no next boot task'),
+                      ('The literal line `Early boot complete. Continuing system boot.` is NOT READ', 'The literal line `Early boot complete. Continuing system boot.` is OBSERVED'),
+                      ('Nested panic detected - entry count: 4', 'Nested panic detected - entry count: 2'),
+                      ('which text is entry 1 and which the nested one is read from the order of the redraw frames, not from a clean reading', 'which text is entry 1 is read cleanly'),
+                      ('**The nested panic is not explained (UNKNOWN).**', '**The nested panic is explained (VERIFIED).**'),
+                      ('That the panic on the panel is this wait is INFERRED', 'That the panic on the panel is this wait is OBSERVED'),
+                      ('| **RUNG 11 SEP PANIC** |', '| **RUNG 11 EARLY BOOT** |'),
+                      ('met only in part', 'met in full'),
+                      ('MON STOP WATCHDOG PC=0XFFFFFE000C148998 A=0X96000047', 'MON STOP S2_FAULT PC=0XFFFFFE000C148998 A=0X96000047'),
+                      ('MMIOWR=17342 UARTTX=17332', 'MMIOWR=17342 UARTTX=17333'),
+                      ('about 226 s (arithmetic; the loop is INFERRED from the screen and `SPSR`)', 'about 126 s (arithmetic; the loop is INFERRED from the screen and `SPSR`)'),
+                      ('Nothing is authorised by this section', 'The next record is authorised by this section'),
+                      ('it has NOT RUN', 'it has run'),
+                      ('Hardware: boots 1 to 33 only; rung 12 staged, not run', 'Hardware: boots 1 to 34 only; rung 12 ran'),
+                      ('this log repeats neither the full digest nor the wording', 'the digest is 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'))
+        place_seeds = (('Boot 33 (2026-12-05, section 29) ran rung 11, the third root-mount form, with the virtual SEP', 'Boot 33 (2026-12-05, section 29) ran rung 12, the xART form, with the virtual SEP'),
+                       ('25. **Boot 33 (2026-12-05; section 29; one film of 421.89 s that holds the report page, most of its text BLURRY; OBSERVED, one unit, one boot)', '25. **Boot 33 (2026-12-05; section 29; one film of 421.89 s that holds the report page, most of its text BLURRY; VERIFIED, one unit, one boot)'),
+                       ('is staged with an approved record and NOT RUN | 29 |', 'was run with an approved record | 29 |'))
+        marker = '## 29. Result of boot 33'
+        head, rest = self.text.split(marker, 1)
+        limit = rest.index('## Appendix A.')
+        for old, new in body_seeds:
+            self.assertIn(old, rest[:limit], f'the seed {old!r} no longer matches the text: fix the seed, not the check')
+            self.assertTrue(self.section_29_problems(head + marker + rest.replace(old, new, 1)), f'a seeded fault went unseen: {old!r} -> {new!r}')
+        for old, new in place_seeds:
+            self.assertIn(old, head, f'the seed {old!r} no longer matches the text: fix the seed, not the check')
+            self.assertTrue(self.section_29_problems(head.replace(old, new, 1) + marker + rest), f'a seeded fault went unseen: {old!r} -> {new!r}')
+
+    def test_status_after_isc_and_virtual_sep_carry_boot_33(self):
+        """STATUS.md, SP11-AFTER-ISC.md and SP11-VIRTUAL-SEP.md count boot 33 with the hardware status `boots 1 to 33 only; rung 12 staged, not run`, the first panic string and the calling process NOT READ, the xART service never run and rung 12 NOT RUN."""
+        names = ('STATUS.md', 'SP11-AFTER-ISC.md', 'SP11-VIRTUAL-SEP.md')
+        texts = {name: ' '.join((ROOT / 'docs' / name).read_text().split()) for name in names}
+        self.assertEqual(self.section_29_places_problems(texts), [])
+        for name, needle in self.BOOT_33_PLACES:
+            self.assertEqual(texts[name].count(needle) >= 1, True, f'the pin {needle!r} no longer matches {name}: fix the pin, not the check')
+            self.assertTrue(self.section_29_places_problems({**texts, name: texts[name].replace(needle, 'is known')}), f'a seeded fault went unseen in {name}: {needle!r}')
 
     @staticmethod
     def kernel_stops_problems(note):
