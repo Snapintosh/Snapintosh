@@ -49,10 +49,13 @@ RUNG9_FORM = ('console', 'cpu_boot_timeout_secs=360', 300, RUNG9_PROFILE)
 # SEP's `pnon` service (probes/guestprofile_m1.py SEP_MENU), so its form is rung 9's with that profile as the fourth element.
 RUNG11_PROFILE = RUNG9_PROFILE + '-sep'
 RUNG11_FORM = (*RUNG9_FORM[:3], RUNG11_PROFILE)
-ROOT_PROFILES = (RUNG9_PROFILE, RUNG11_PROFILE)     # the profiles of the root-mount forms: a RAM-disk root, the credential manager's software mode and the root-carry pair
+# Rung 12 (docs/SP11-VIRTUAL-SEP.md section 6) is rung 11's form with the one profile that adds the A16 chain's xART service to the virtual SEP (probes/guestprofile_m1.py XARS_MENU): the SEP model's flags 7 to 15.
+RUNG12_PROFILE = RUNG11_PROFILE + '-xars'
+RUNG12_FORM = (*RUNG9_FORM[:3], RUNG12_PROFILE)
+ROOT_PROFILES = (RUNG9_PROFILE, RUNG11_PROFILE, RUNG12_PROFILE)     # the profiles of the root-mount forms: a RAM-disk root, the credential manager's software mode and the root-carry pair
 RUNG9_RAM_MIB = 6144            # the guest's RAM of the form: the proposal of docs/SP11-STICK-ROOT.md, which leaves 4,131 MiB of it free after the 1.86 GiB RAM disk
-ACK_FORMS = (RUNG5_FORM, RUNG6_FORM, RUNG7_FORM, RUNG8_FORM, RUNG9_FORM, RUNG11_FORM)
-FORM_PROFILE = {RUNG7_FORM: RUNG7_PROFILE, RUNG8_FORM: RUNG8_PROFILE, RUNG9_FORM: RUNG9_PROFILE, RUNG11_FORM: RUNG11_PROFILE}   # the guest profile of each form that carries one; every other form has the base board's
+ACK_FORMS = (RUNG5_FORM, RUNG6_FORM, RUNG7_FORM, RUNG8_FORM, RUNG9_FORM, RUNG11_FORM, RUNG12_FORM)
+FORM_PROFILE = {RUNG7_FORM: RUNG7_PROFILE, RUNG8_FORM: RUNG8_PROFILE, RUNG9_FORM: RUNG9_PROFILE, RUNG11_FORM: RUNG11_PROFILE, RUNG12_FORM: RUNG12_PROFILE}   # the guest profile of each form that carries one; every other form has the base board's
 LET_PANIC_FORMS_TEXT = (f'--panel {LET_PANIC_FORM[0]} --boot-arg {LET_PANIC_FORM[1]} --time-box-s {LET_PANIC_FORM[2]} (the plain monitor) or, with --cpu-start ack, '
                         + ' or '.join(f'--panel {form[0]} --boot-arg {form[1]} --time-box-s {form[2]}' + (f' --guest-profile {FORM_PROFILE[form]}' if form in FORM_PROFILE else '')
                                       for form in ACK_FORMS))

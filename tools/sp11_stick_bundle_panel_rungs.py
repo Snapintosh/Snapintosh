@@ -21,14 +21,16 @@ import sp11_stick_bundle_panel_rung8 as r8  # noqa: E402
 import sp11_stick_bundle_panel_rung9 as r9  # noqa: E402
 import sp11_stick_bundle_panel_rung10 as r10  # noqa: E402
 import sp11_stick_bundle_panel_rung11 as r11  # noqa: E402
+import sp11_stick_bundle_panel_rung12 as r12  # noqa: E402
 
-ACK = (r5, r6, r7, r8, r9, r10, r11)  # the modules of the acknowledging monitor's records (K13 to K19)
+ACK = (r5, r6, r7, r8, r9, r10, r11, r12)  # the modules of the acknowledging monitor's records (K13 to K20)
 KEY3, KEY4, KEY5, KEY6 = 'console+cpus=1', 'console+cpus=1+let_panic', 'console+cpu_boot_timeout_secs=120+let_panic', 'console+cpu_boot_timeout_secs=90+let_panic'
 KEY7 = f'console+cpu_boot_timeout_secs=120+let_panic+{ch.RUNG7_PROFILE}'
 KEY8 = f'console+cpu_boot_timeout_secs=120+let_panic+{ch.RUNG8_PROFILE}'
 KEY9 = f'console+cpu_boot_timeout_secs=360+let_panic+{ch.RUNG9_PROFILE}'
 KEY10 = KEY9 + '+isc'
 KEY11 = f'console+cpu_boot_timeout_secs=360+let_panic+{ch.RUNG11_PROFILE}+isc'
+KEY12 = f'console+cpu_boot_timeout_secs=360+let_panic+{ch.RUNG12_PROFILE}+isc'
 
 
 def rung_of(panel):
@@ -39,6 +41,8 @@ def rung_of(panel):
     if m1.BOOT_ARG_CPU_START.get(panel.get('boot_arg')) != 'ack':
         return rp
     if panel.get('profile'):
+        if panel['profile'] == ch.RUNG12_PROFILE:
+            return r12
         if panel['profile'] == ch.RUNG11_PROFILE:
             return r11
         return r10 if panel.get('isc') else {ch.RUNG8_PROFILE: r8, ch.RUNG9_PROFILE: r9}.get(panel['profile'], r7)
@@ -55,19 +59,20 @@ def extend(words):
     words[KEY9] = r9.guide_words(words[KEY8])        # rung 9 (K17): rung 8's words with a RAM-disk root, the root-carry pair and a box of 300 s
     words[KEY10] = r10.guide_words(words[KEY9])      # rung 10 (K18): rung 9's words with an ISC in the RAM disk
     words[KEY11] = r11.guide_words(words[KEY10])     # rung 11 (K19): rung 10's words with the virtual SEP service
+    words[KEY12] = r12.guide_words(words[KEY11])     # rung 12 (K20): rung 11's words with the xART service of the virtual SEP
     return words
 
 
 def pre_call(r, default):
     """Section 5's bullets on the silences before the call: rung 9's own (the carry is minutes long, tools/sp11_stick_bundle_panel_rung9.py PRE_CALL) or `default`, the guide's."""
     panel = ((r.get('real') or {}).get('panel_facts') or {})
-    if panel.get('profile') == ch.RUNG11_PROFILE:
+    if panel.get('profile') in (ch.RUNG11_PROFILE, ch.RUNG12_PROFILE):
         return r11.pre_call(panel)
     return r10.pre_call(panel) if panel.get('isc') else r9.pre_call() if panel.get('profile') == ch.RUNG9_PROFILE else default
 
 
 def carry_rows(panel):
     """The rows that section 4's table has for the runner's read of the file before the wrapper's first line (rung 9 only, none for any other record)."""
-    if panel.get('profile') == ch.RUNG11_PROFILE:
+    if panel.get('profile') in (ch.RUNG11_PROFILE, ch.RUNG12_PROFILE):
         return r11.carry_rows()
     return r10.carry_rows() if panel.get('isc') else r9.carry_rows() if panel.get('profile') == ch.RUNG9_PROFILE else ()

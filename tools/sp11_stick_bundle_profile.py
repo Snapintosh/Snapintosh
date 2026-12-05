@@ -27,11 +27,11 @@ ch.KNOWN_REFUSALS.update(REFUSALS)
 menu.register()         # the loader's configure_guest looks a profile up in guestprofile.PROFILES
 DEFAULT = ch.GUEST_PROFILE_DEFAULT
 assert DEFAULT == menu.BASE.name        # the literal of sp11_stick_bundle_chunks.py is the loader's own default, which this file does not import
-NAMES = (DEFAULT, *menu.MENU, *menu.RTC_MENU, *menu.ROOT_MENU, *menu.SEP_MENU)    # the whole list: nothing that probes/guestprofile.py registers for the A16 route is admitted
+NAMES = (DEFAULT, *menu.MENU, *menu.RTC_MENU, *menu.ROOT_MENU, *menu.SEP_MENU, *menu.XARS_MENU)    # the whole list: nothing that probes/guestprofile.py registers for the A16 route is admitted
 # What a pinned label carries for each profile, after the marker of the guest's other choices (m1.pinned_label): two characters, so that M1RUN-LETPANIC- (15) and the mark
 # leave a facts label of six (RUNG10). Every non-default profile is the quiet board and what it adds: Q quiet, A +aop, D +dcp (with dcpext), V +ave, C +clpc, U +usb,
 # S +smc (the smc/btm unit with the three sets it needs), X all of them but clpc and usb, R quiet and the PMU's real-time clock (RTC_MENU).
-MARKS = dict(zip(NAMES, ('', 'Q-', 'A-', 'D-', 'V-', 'C-', 'U-', 'S-', 'X-', 'R-', 'M-', 'P-')))      # M the root mount (RAM-disk root, ACM software mode), P that and the virtual SEP service
+MARKS = dict(zip(NAMES, ('', 'Q-', 'A-', 'D-', 'V-', 'C-', 'U-', 'S-', 'X-', 'R-', 'M-', 'P-', 'Z-')))      # M the root mount (RAM-disk root, ACM software mode), P that and the virtual SEP service, Z that and the xART service (R is the clock's)
 assert len(set(MARKS.values())) == len(MARKS) == len(NAMES)
 MARK_CHARS = 2
 QUIET = NAMES[1]                        # j700ap-26A428-m1-quiet: the profile of rung 7's record (RUNG7_PROFILES)
@@ -43,10 +43,12 @@ RUNG7_PROFILES = (QUIET,)               # the profiles that the form of rung 7 a
 RUNG8_PROFILES = (RTC,)                 # the profiles that the form of rung 8 admits: the same text with the clock's prediction and falsifiers (section 7 of that document)
 RUNG9_PROFILES = (ROOT,)                # the profiles that the form of rung 9 admits: the root mount (section 8 of that document)
 RUNG11_PROFILES = (SEP,)                # the profiles that the form of rung 11 admits: the root mount with the virtual SEP service (docs/SP11-VIRTUAL-SEP.md)
-FORM_PROFILES = (*RUNG7_PROFILES, *RUNG8_PROFILES, *RUNG9_PROFILES, *RUNG11_PROFILES)
-RUNG_OF = {QUIET: 7, RTC: 8, ROOT: 9, SEP: 11}   # the rung whose record a profile belongs to
-assert (QUIET == ch.RUNG7_PROFILE and RTC == ch.RUNG8_PROFILE and ROOT == ch.RUNG9_PROFILE and SEP == ch.RUNG11_PROFILE
-        and ch.FORM_PROFILE == {ch.RUNG7_FORM: QUIET, ch.RUNG8_FORM: RTC, ch.RUNG9_FORM: ROOT, ch.RUNG11_FORM: SEP})      # the forms' own constants are the menu's names
+XARS = NAMES[12]                        # j700ap-26A428-m1-quiet-rtc-acm-sep-xars: the virtual SEP profile with the xART service (flags 15), the profile of rung 12's record (RUNG12_PROFILES)
+RUNG12_PROFILES = (XARS,)               # the profiles that the form of rung 12 admits (docs/SP11-VIRTUAL-SEP.md section 6)
+FORM_PROFILES = (*RUNG7_PROFILES, *RUNG8_PROFILES, *RUNG9_PROFILES, *RUNG11_PROFILES, *RUNG12_PROFILES)
+RUNG_OF = {QUIET: 7, RTC: 8, ROOT: 9, SEP: 11, XARS: 12}   # the rung whose record a profile belongs to
+assert (QUIET == ch.RUNG7_PROFILE and RTC == ch.RUNG8_PROFILE and ROOT == ch.RUNG9_PROFILE and SEP == ch.RUNG11_PROFILE and XARS == ch.RUNG12_PROFILE
+        and ch.FORM_PROFILE == {ch.RUNG7_FORM: QUIET, ch.RUNG8_FORM: RTC, ch.RUNG9_FORM: ROOT, ch.RUNG11_FORM: SEP, ch.RUNG12_FORM: XARS})      # the forms' own constants are the menu's names
 
 
 def mark_of(name):
@@ -59,16 +61,16 @@ def mark_of(name):
 
 
 def check_form(profile, boot_arg, let_panic, cpu_start, panel, is_m1, box_s=None):
-    """The form of a guest profile, checked before any guest is built: a profile other than the default belongs to the record of rung 7 (quiet), of rung 8 (quiet-rtc), of rung 9 (quiet-rtc-acm) or of rung 11
-    (quiet-rtc-acm-sep) and to no other (the monitor entry run, the acknowledging monitor, --let-panic, the panel as the console and the word and the box of its own form: ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM and
-    ch.RUNG11_FORM, each with its own profile: let_panic_form_ok), and to a profile of FORM_PROFILES only. `box_s` None leaves the box out (the label's check). GUEST_PROFILE_REFUSED, naming what is missing. The other
-    direction, a form of rungs 7 to 11 without a profile, is m1.check_let_panic's."""
+    """The form of a guest profile, checked before any guest is built: a profile other than the default belongs to the record of rung 7 (quiet), of rung 8 (quiet-rtc), of rung 9 (quiet-rtc-acm), of rung 11
+    (quiet-rtc-acm-sep) or of rung 12 (quiet-rtc-acm-sep-xars) and to no other (the monitor entry run, the acknowledging monitor, --let-panic, the panel as the console and the word and the box of its own form:
+    ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM and ch.RUNG12_FORM, each with its own profile: let_panic_form_ok), and to a profile of FORM_PROFILES only. `box_s` None leaves the box out (the label's
+    check). GUEST_PROFILE_REFUSED, naming what is missing. The other direction, a form of rungs 7 to 12 without a profile, is m1.check_let_panic's."""
     if profile in (None, DEFAULT):
         return
     if profile not in FORM_PROFILES:
-        raise ch.Refused('GUEST_PROFILE_REFUSED', f'--guest-profile {profile}: the records of rungs 7 to 11 are written for {QUIET}, {RTC}, {ROOT} and {SEP} only, because their predictions and their falsifiers are for '
-                                                  'the roots that quiet withdraws, the clock that quiet-rtc binds, the mount that quiet-rtc-acm is for and the SEP service that quiet-rtc-acm-sep adds, and nothing is predicted for any '
-                                                  'other set (UNKNOWN); the other names stay in the menu until a record text exists for them')
+        raise ch.Refused('GUEST_PROFILE_REFUSED', f'--guest-profile {profile}: the records of rungs 7 to 12 are written for {QUIET}, {RTC}, {ROOT}, {SEP} and {XARS} only, because their predictions and their falsifiers are for '
+                                                  'the roots that quiet withdraws, the clock that quiet-rtc binds, the mount that quiet-rtc-acm is for, the SEP service that quiet-rtc-acm-sep adds and the xART service that '
+                                                  'quiet-rtc-acm-sep-xars adds to it, and nothing is predicted for any other set (UNKNOWN); the other names stay in the menu until a record text exists for them')
     form = next(f for f, p in ch.FORM_PROFILE.items() if p == profile)
     if not (is_m1 and let_panic and cpu_start == 'ack' and ch.let_panic_form_ok(panel, boot_arg, box_s, cpu_start, profile)):
         raise ch.Refused('GUEST_PROFILE_REFUSED', f'--guest-profile {profile} is the record of rung {RUNG_OF[profile]}: --m1-run --panel {form[0]} --cpu-start ack --let-panic --boot-arg {form[1]} '
@@ -76,12 +78,12 @@ def check_form(profile, boot_arg, let_panic, cpu_start, panel, is_m1, box_s=None
 
 
 def check_root(profile, has_root):
-    """GUEST_PROFILE_REFUSED unless the profile and the RAM-disk root go together: the profiles of the root-mount forms (ROOT, rung 9, and SEP, rung 11) take the root (their credential-manager mode and their /chosen data
+    """GUEST_PROFILE_REFUSED unless the profile and the RAM-disk root go together: the profiles of the root-mount forms (ch.ROOT_PROFILES: rungs 9, 11 and 12) take the root (their credential-manager mode and their /chosen data
     only exist in a build that has one), and no other profile of the menu is built with one (a root changes the device tree's /chosen and PARAMS-independent memory, and no other record says so)."""
     if profile in ch.ROOT_PROFILES and not has_root:
         raise ch.Refused('GUEST_PROFILE_REFUSED', f'--guest-profile {profile} (rung {RUNG_OF[profile]}) is built with --ramdisk, --root-hash and --trust-cache: its credential-manager mode and its /chosen data exist only in a build that has a root')
     if profile not in ch.ROOT_PROFILES and has_root:
-        raise ch.Refused('GUEST_PROFILE_REFUSED', f'--ramdisk, --root-hash and --trust-cache belong to --guest-profile {ROOT} (rung 9) and {SEP} (rung 11) and to no other profile: no other record says what a root does to the guest')
+        raise ch.Refused('GUEST_PROFILE_REFUSED', f'--ramdisk, --root-hash and --trust-cache belong to --guest-profile {ROOT} (rung 9), {SEP} (rung 11) and {XARS} (rung 12) and to no other profile: no other record says what a root does to the guest')
 
 
 def resolve(a):

@@ -114,6 +114,9 @@ def with_guest(panel, profile, facts, chunks, table, guest, nodes, isc=None):
     if profile == ch.RUNG8_PROFILE:
         import sp11_stick_bundle_rung8 as r8b
         return r8b.with_guest(panel, profile, facts, chunks, table, guest, nodes)
+    if profile == ch.RUNG12_PROFILE:      # rung 12: rung 11's guest with the xART service, compared with rung 11's own guest (tools/sp11_stick_bundle_rung12.py)
+        import sp11_stick_bundle_rung12 as r12b
+        return r12b.with_guest(panel, profile, facts, chunks, table, guest, nodes, isc)
     if profile == ch.RUNG11_PROFILE:      # rung 11: rung 10's guest with the virtual SEP service, compared with rung 10's own guest (tools/sp11_stick_bundle_rung11.py)
         import sp11_stick_bundle_rung11 as r11b
         return r11b.with_guest(panel, profile, facts, chunks, table, guest, nodes, isc)
