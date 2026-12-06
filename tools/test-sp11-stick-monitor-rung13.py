@@ -110,12 +110,12 @@ def universe13():
 
 
 class Form(unittest.TestCase):
-    def test_the_closed_list_is_eight_forms_and_the_box_form_is_rung_12s_word_and_profile_with_a_box_of_90(self):
-        self.assertEqual(ch.ACK_FORMS, (ch.RUNG5_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM, ch.RUNG12_FORM, ch.RUNG13_FORM))
+    def test_the_closed_list_is_nine_forms_and_the_box_form_is_rung_12s_word_and_profile_with_a_box_of_90(self):
+        self.assertEqual(ch.ACK_FORMS, (ch.RUNG5_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM, ch.RUNG12_FORM, ch.RUNG13_FORM, ch.RUNG14_FORM))
         self.assertEqual((ch.RUNG13_FORM, ch.RUNG13_BOX_S), ((*ch.RUNG12_FORM[:2], 90, XARS), 90))
-        self.assertEqual(ch.FORM_PROFILE, {ch.RUNG7_FORM: gpb.QUIET, ch.RUNG8_FORM: gpb.RTC, ch.RUNG9_FORM: gpb.ROOT, ch.RUNG11_FORM: SEP, ch.RUNG12_FORM: XARS, ch.RUNG13_FORM: XARS})
+        self.assertEqual(ch.FORM_PROFILE, {ch.RUNG7_FORM: gpb.QUIET, ch.RUNG8_FORM: gpb.RTC, ch.RUNG9_FORM: gpb.ROOT, ch.RUNG11_FORM: SEP, ch.RUNG12_FORM: XARS, ch.RUNG13_FORM: XARS, ch.RUNG14_FORM: XARS})
         self.assertEqual((gpb.FORM_PROFILES, gpb.RUNG_OF[XARS], gpb.mark_of(XARS)), ((gpb.QUIET, gpb.RTC, gpb.ROOT, SEP, XARS), 12, 'Z-'), 'the profile and its mark are rung 12\'s: no new profile')
-        self.assertEqual(ch.LET_PANIC_FORMS_TEXT.count('--guest-profile'), 6)
+        self.assertEqual(ch.LET_PANIC_FORMS_TEXT.count('--guest-profile'), 7)
         self.assertIn('--time-box-s 90', ch.LET_PANIC_FORMS_TEXT)
         self.assertLess(ch.RUNG13_BOX_S, ch.RUNG9_FORM[2], 'the box is shorter than rung 12\'s')
         self.assertLess(ch.RUNG13_BOX_S, int(ch.RUNG9_FORM[1].split('=')[1]), 'cpu_boot_timeout_secs=360 (the panic for the CPU that never comes, about 362 s after the call) is far outside the box')

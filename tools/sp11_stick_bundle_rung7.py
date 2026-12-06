@@ -114,8 +114,12 @@ def with_guest(panel, profile, facts, chunks, table, guest, nodes, isc=None):
     if profile == ch.RUNG8_PROFILE:
         import sp11_stick_bundle_rung8 as r8b
         return r8b.with_guest(panel, profile, facts, chunks, table, guest, nodes)
-    if profile == ch.RUNG12_PROFILE:      # rungs 12 and 13: rung 11's guest with the xART service, compared with rung 11's own guest (tools/sp11_stick_bundle_rung12.py); rung 13's box of 90 s, compared with rung 12's finished table
-        if ((panel or {}).get('run') or {}).get('box_s') == ch.RUNG13_BOX_S:
+    if profile == ch.RUNG12_PROFILE:      # rungs 12 to 14: rung 11's guest with the xART service, compared with rung 11's own guest (tools/sp11_stick_bundle_rung12.py); rung 13's box of 90 s, compared with rung 12's finished table, and rung 14's of 110 s, with rung 13's
+        box_s = ((panel or {}).get('run') or {}).get('box_s')
+        if box_s == ch.RUNG14_BOX_S:
+            import sp11_stick_bundle_rung14 as r14b
+            return r14b.with_guest(panel, profile, facts, chunks, table, guest, nodes, isc)
+        if box_s == ch.RUNG13_BOX_S:
             import sp11_stick_bundle_rung13 as r13b
             return r13b.with_guest(panel, profile, facts, chunks, table, guest, nodes, isc)
         import sp11_stick_bundle_rung12 as r12b

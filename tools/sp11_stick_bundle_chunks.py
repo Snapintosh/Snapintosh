@@ -56,10 +56,14 @@ RUNG12_FORM = (*RUNG9_FORM[:3], RUNG12_PROFILE)
 # CPU-start panic at 360 s, so that the monitor ends the run and the reporter prints its page first. The profile is rung 12's: the guest's data differ from rung 12's in PARAMS word 24 alone.
 RUNG13_BOX_S = 90
 RUNG13_FORM = (*RUNG12_FORM[:2], RUNG13_BOX_S, RUNG12_PROFILE)
+# Rung 14 (docs/SP11-VIRTUAL-SEP.md section 9) is rung 13's form with the box lengthened to 110 s: still shorter than the guest's CPU-start panic at 360 s, and closer to the restart of boot 34 (about 123 s
+# after the first kernel text) than boot 35's 90 s, which the monitor ended on its own with no restart to the end of the film. The profile is rung 12's; PARAMS word 24 is the only word that differs from rung 13's.
+RUNG14_BOX_S = 110
+RUNG14_FORM = (*RUNG12_FORM[:2], RUNG14_BOX_S, RUNG12_PROFILE)
 ROOT_PROFILES = (RUNG9_PROFILE, RUNG11_PROFILE, RUNG12_PROFILE)     # the profiles of the root-mount forms: a RAM-disk root, the credential manager's software mode and the root-carry pair
 RUNG9_RAM_MIB = 6144            # the guest's RAM of the form: the proposal of docs/SP11-STICK-ROOT.md, which leaves 4,131 MiB of it free after the 1.86 GiB RAM disk
-ACK_FORMS = (RUNG5_FORM, RUNG6_FORM, RUNG7_FORM, RUNG8_FORM, RUNG9_FORM, RUNG11_FORM, RUNG12_FORM, RUNG13_FORM)
-FORM_PROFILE = {RUNG7_FORM: RUNG7_PROFILE, RUNG8_FORM: RUNG8_PROFILE, RUNG9_FORM: RUNG9_PROFILE, RUNG11_FORM: RUNG11_PROFILE, RUNG12_FORM: RUNG12_PROFILE, RUNG13_FORM: RUNG12_PROFILE}   # the guest profile of each form that carries one; every other form has the base board's
+ACK_FORMS = (RUNG5_FORM, RUNG6_FORM, RUNG7_FORM, RUNG8_FORM, RUNG9_FORM, RUNG11_FORM, RUNG12_FORM, RUNG13_FORM, RUNG14_FORM)
+FORM_PROFILE = {RUNG7_FORM: RUNG7_PROFILE, RUNG8_FORM: RUNG8_PROFILE, RUNG9_FORM: RUNG9_PROFILE, RUNG11_FORM: RUNG11_PROFILE, RUNG12_FORM: RUNG12_PROFILE, RUNG13_FORM: RUNG12_PROFILE, RUNG14_FORM: RUNG12_PROFILE}   # the guest profile of each form that carries one; every other form has the base board's
 LET_PANIC_FORMS_TEXT = (f'--panel {LET_PANIC_FORM[0]} --boot-arg {LET_PANIC_FORM[1]} --time-box-s {LET_PANIC_FORM[2]} (the plain monitor) or, with --cpu-start ack, '
                         + ' or '.join(f'--panel {form[0]} --boot-arg {form[1]} --time-box-s {form[2]}' + (f' --guest-profile {FORM_PROFILE[form]}' if form in FORM_PROFILE else '')
                                       for form in ACK_FORMS))
