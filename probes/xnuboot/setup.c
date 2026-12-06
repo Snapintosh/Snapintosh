@@ -73,6 +73,10 @@ int xnuboot_setup(uint64_t work, uint64_t size, uint64_t params, uint64_t out,
            (n->work&0x3fff) || !n->tree_size || n->tree_size>0x100000)return 1;
         c->work_end=n->work; /* Private crypto scratch must never become a shadow table. */
     } else if(c->params->txm_native.work || c->params->txm_native.size || c->params->txm_native.tree_size)return 1;
+#if SNAP_EVIDENCE_RING
+    /* compat/evidence-ring.h: the tail of the work area, taken before any page is allocated from it. */
+    if (evidence_setup(c)) return 1;
+#endif
 #if SNAP_S2_FAULT_RETRY
     /* compat/s2-fault-retry.h: one page, owner 0 (the pool's owner bytes
      * start zero), zeroed through a uint64_t view and stored without a note

@@ -93,7 +93,7 @@ static int xnuboot_async_locked(uint64_t elr, uint64_t which, const uint64_t *fr
             __asm__ volatile("mrs %0, icc_iar1_el1; dsb sy" : "=r"(intid) :: "memory");
             if (intid == 26) {
                 vcpu_of(c)->timer_irqs++;
-                vcpu_of(c)->timer_irq_pc = elr;
+                vcpu_of(c)->timer_irq_pc = elr; EVIDENCE_TICK(c, elr, frame, physical, esr, el1)
 #if SNAP_FAST_TIMER_IRQ_CPU0
                 /* vCPU 0's quiet ticks count from here (fast_cpu0_quiet). */
                 if (!vcpu_of(c)->slot) c->root_ext->cpu0_tick.locked = physical;

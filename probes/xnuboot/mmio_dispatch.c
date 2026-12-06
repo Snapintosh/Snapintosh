@@ -487,6 +487,9 @@ static int model_dispatch(struct context *c, uint64_t *frame, uint64_t *elr,
                 (unsigned)c->params->model_count, index, clock_counter(c),
                 offset, access.size, access.write, &value,&resources);
         if (result == DEVICE_OK) {
+#if SNAP_EVIDENCE_RING
+            evidence_note_mmio(c, model, index, offset, access.size, access.write, value);
+#endif
             if (access.write) {
                 c->model_writes[index]++;
                 /* AIC MASK_CLR: the guest finished an event; resample the line. */
@@ -604,7 +607,7 @@ static int guest_net_monitor_page(void *ctx, uint64_t pa)
 {
     const struct context *c = ctx;
     const struct auxkc_range *kc = &c->params->auxkc;
-    return (pa >= c->work_start && pa < c->work_end) || (pa >= kc->pa_base && pa < kc->pa_end);
+    return (pa >= c->work_start && pa < WORK_RANGE_END(c)) || (pa >= kc->pa_base && pa < kc->pa_end);
 }
 static int guest_net_frame_ref(void *ctx, uint64_t pa, int release) {return ans_frame_ref(ctx, pa, 1, release);}
 static volatile void *guest_net_map(void *ctx, uint64_t pa)

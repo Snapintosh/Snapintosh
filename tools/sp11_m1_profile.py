@@ -4,7 +4,7 @@
 
     python3 tools/sp11_m1_profile.py show  --nv2-record-header FILE [--tree TREE] [--cpu-start stop|ack]
     python3 tools/sp11_m1_profile.py flags --nv2-record-header FILE [--tree TREE] [--cpu-start stop|ack]
-    python3 tools/sp11_m1_profile.py build --nv2-record-header FILE OUT [--tree TREE] [--cpu-start stop|ack]
+    python3 tools/sp11_m1_profile.py build --nv2-record-header FILE OUT [--tree TREE] [--cpu-start stop|ack] [--evidence-ring]
 
 The profile is config/monitor-profile-sp11-m1.json laid over config/monitor-flags.json, which stays the A16 recipe and
 is never edited for the SP11. It builds the monitor milestone M1 needs (docs/SP11-MONITOR-PORT.md sections 2 and 13,
@@ -16,6 +16,10 @@ always was: the write is a stage-2 fault and stops the run. `ack` adds -DSNAP_SP
 NV2 header define stays last) and records "cpu_start": "ack" in OUT/profile-build.json: an EXPERIMENTAL diagnostic that takes the
 write and starts no CPU (docs/SP11-MONITOR-PROFILE.md section 10). A `stop` build's flags, record and monitor are byte for byte
 what they were before the option existed.
+
+--evidence-ring (EXPERIMENTAL, needs --cpu-start ack) adds -DSNAP_EVIDENCE_RING=1 after the CPU-start define and records "evidence_ring": true in OUT/profile-build.json: the monitor
+then keeps a bounded record of the guest's PC and the monitor's counters in the tail of its work area (docs/SP11-EVIDENCE-RING.md). Without it the flags, the record and the monitor
+are byte for byte what they were before the option existed.
 
 The NV2 record is a required input and has no default. `show`, `flags` and `build` all refuse, with a nonzero exit, when
 none is named, when the file is missing, a link, not a regular file, too large, not exactly the header
@@ -64,6 +68,9 @@ NO_RECORD = ('the sp11-m1 profile needs an NV2 record and has none by default: n
 # names it stay what they were.
 CPU_STARTS = ('stop', 'ack')
 CPU_START_DEFINES = {'stop': [], 'ack': ['-DSNAP_SP11_CPU_START_ACK=1']}
+# The opt-in monitor evidence ring (compat/evidence-ring.h, docs/SP11-EVIDENCE-RING.md): `--evidence-ring` adds this define after the CPU-start choice's and records "evidence_ring": true in
+# OUT/profile-build.json; it needs `--cpu-start ack` (its window block follows the acknowledge's). Without the option the flags and the record are what they were before it existed.
+EVIDENCE_RING_DEFINE = '-DSNAP_EVIDENCE_RING=1'
 
 
 class Refused(Exception):
@@ -229,18 +236,20 @@ def identity_lines(info):
 
 # ---- flags and build ---------------------------------------------------------------------------------------------
 
-def profile_flags(profile, base, info, cpu_start='stop'):
+def profile_flags(profile, base, info, cpu_start='stop', evidence_ring=False):
     need(cpu_start in CPU_STARTS, f'--cpu-start is one of {", ".join(CPU_STARTS)}, not {cpu_start!r}')
-    return [*base, *profile['defines'], *CPU_START_DEFINES[cpu_start], f'-D{profile["required_input"]["define"]}="{info.path}"']
+    need(not evidence_ring or cpu_start == 'ack', '--evidence-ring needs --cpu-start ack: its report-window block follows the acknowledge\'s')
+    return [*base, *profile['defines'], *CPU_START_DEFINES[cpu_start], *([EVIDENCE_RING_DEFINE] if evidence_ring else []),
+            f'-D{profile["required_input"]["define"]}="{info.path}"']
 
 
-def prepare(tree, header, cpu_start='stop'):
+def prepare(tree, header, cpu_start='stop', evidence_ring=False):
     tree = Path(tree).resolve()
     profile, base = load_profile(tree)
     need(profile['required_input']['soc'] == platform_soc(tree),
          f'{PROFILE_PATH} names SoC {profile["required_input"]["soc"]} but compat/nv2-gate.h builds for {platform_soc(tree)}')
     info = read_record(header, profile['required_input']['soc'])
-    return tree, profile, info, profile_flags(profile, base, info, cpu_start)
+    return tree, profile, info, profile_flags(profile, base, info, cpu_start, evidence_ring)
 
 
 def code_window(tree):
@@ -250,7 +259,7 @@ def code_window(tree):
     return at[1] - at[0]
 
 
-def build(tree, out, profile, info, flags, cpu_start='stop'):
+def build(tree, out, profile, info, flags, cpu_start='stop', evidence_ring=False):
     out = Path(out)
     need(not out.exists(), f'{out} exists: the build goes into a fresh directory')
     uefi, why = monitor_build_offline.locate_q1n1(tree)
@@ -276,6 +285,8 @@ def build(tree, out, profile, info, flags, cpu_start='stop'):
                                   **nv2_record.fields_of(info.record)), monitor=built)
     if cpu_start != 'stop':
         record['cpu_start'] = cpu_start      # only a variant says so: the record of a `stop` build is what it was before the option
+    if evidence_ring:
+        record['evidence_ring'] = True
     (out / 'profile-build.json').write_text(json.dumps(record, indent=1) + '\n', encoding='utf-8')
     print(json.dumps(dict(profile=profile['profile'], out=str(out), record_sha256=info.record_sha256, **built)))
     return 0
@@ -291,24 +302,26 @@ def main(argv=None):
         sub.add_argument('--cpu-start', choices=CPU_STARTS, default='stop',
                          help='what the monitor does with the guest\'s first CPU-start write: stop (the default, a stage-2 fault ends the run) or ack (EXPERIMENTAL: '
                               'take the write, start no CPU)')
+        sub.add_argument('--evidence-ring', action='store_true',
+                         help='EXPERIMENTAL: build the monitor with the evidence ring (SNAP_EVIDENCE_RING=1; needs --cpu-start ack; docs/SP11-EVIDENCE-RING.md)')
         if name == 'build':
             sub.add_argument('out')
     args = ap.parse_args(argv)
     try:
-        tree, profile, info, flags = prepare(args.tree, args.nv2_record_header, args.cpu_start)
+        tree, profile, info, flags = prepare(args.tree, args.nv2_record_header, args.cpu_start, args.evidence_ring)
         if args.command == 'flags':
             print(json.dumps({'flags': flags}, indent=1))
             return 0
         print(f'profile      {profile["profile"]}: {profile["target"]}')
         print(f'qualification {profile["qualification"]}')
         print('\n'.join(identity_lines(info)))
-        print('defines      ' + ' '.join([*profile['defines'], *CPU_START_DEFINES[args.cpu_start], flags[-1]]))
+        print('defines      ' + ' '.join([*profile['defines'], *CPU_START_DEFINES[args.cpu_start], *([EVIDENCE_RING_DEFINE] if args.evidence_ring else []), flags[-1]]))
         if args.cpu_start == 'ack':
             print('cpu start    ACK: EXPERIMENTAL diagnostic, not a model of the hardware: a 32-bit store to the PMGR CPU-start block is taken and ignored, no CPU is '
                   'started (docs/SP11-MONITOR-PROFILE.md section 10)')
         if args.command == 'show':
             return 0
-        return build(tree, args.out, profile, info, flags, args.cpu_start)
+        return build(tree, args.out, profile, info, flags, args.cpu_start, args.evidence_ring)
     except Refused as refusal:
         print(f'REFUSED: {refusal}', file=sys.stderr)
         return 2

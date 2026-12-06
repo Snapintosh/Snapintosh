@@ -195,7 +195,7 @@ static int vcpu_stage2_prepare(struct context *c, struct vcpu *v)
             .lo = p->fb_pa, .hi = p->fb_pa + p->fb_span,
             .low = S2_AP_RW | S2_ATTRS, .upper = S2_XN};
     ranges[count++] = (struct stage2_range){
-        .lo = c->work_base, .hi = c->work_end,
+        .lo = c->work_base, .hi = WORK_RANGE_END(c),
         .low = S2_AP_RO | S2_ATTRS, .upper = S2_XN};
     /* Stage 4: the Adreno register windows the guest drives itself, as device
      * memory; every other block of the GPU aperture stays absent (adreno.h). */

@@ -484,6 +484,9 @@ uint64_t xnuboot_report(uint64_t *out)
     for (unsigned n = 0; n < sizeof(struct cpu_start_ack) / 8; n++)
         out[OUT_CPU_START_ACK + 2 + n] = ((const uint64_t *)cpu_start_ack_of(c))[n];
 #endif
+#if SNAP_EVIDENCE_RING
+    evidence_final(c, &out[OUT_EVIDENCE]);
+#endif
 
     xnuboot_restore_host(c, 1);
     return XNUBOOT_TERMINAL_OK;

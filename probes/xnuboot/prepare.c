@@ -147,7 +147,7 @@ int64_t xnuboot_prepare(void)
         return -16;
     struct device_range excluded[7] = {
         {p->mem_low, p->mem_high-p->mem_low}, {p->fb_pa, p->fb_span},
-        {c->work_start, c->work_end-c->work_start}
+        {c->work_start, WORK_RANGE_END(c)-c->work_start}
     };
     for (uint64_t n=0; n<p->device_count; n++)
         excluded[3+n] = (struct device_range){p->device_pa[n], p->device_span[n]};

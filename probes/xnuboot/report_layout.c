@@ -798,4 +798,11 @@ _Static_assert(OUT_VIEW_RECLAIM+2+VIEW_RECLAIM_WORDS==OUT_IB_ASYNC,"the view rec
 #endif
 #define OUT_CPU_START_ACK (OUT_THERMAL + A16_THERMAL_REPORT_WORDS)
 _Static_assert(OUT_CPU_START_ACK + CPU_START_ACK_REPORT_WORDS <= (0x10000-16)/8, "the CPU-start acknowledge record must fit the report reservation");
+#if SNAP_EVIDENCE_RING
+/* The evidence ring's summary (compat/evidence-ring.h evr_summary): EVR_SUMMARY_WORDS words right after the CPU-start acknowledge's block, which this gate requires. The ring itself
+ * is in the work area, not here: this block is only what the report page can say, and it exists only when the monitor reported. Written by xnuboot_report at its normal return
+ * (after the final record), so that "EVRSUM01" tells a build with the ring from one without (the window is zero before the call). The window's other words are untouched. */
+#define OUT_EVIDENCE (OUT_CPU_START_ACK + CPU_START_ACK_REPORT_WORDS)
+_Static_assert(OUT_EVIDENCE + EVR_SUMMARY_WORDS <= (0x10000-16)/8, "the evidence summary must fit the report reservation");
+#endif
 #endif
