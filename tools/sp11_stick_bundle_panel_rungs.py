@@ -22,8 +22,9 @@ import sp11_stick_bundle_panel_rung9 as r9  # noqa: E402
 import sp11_stick_bundle_panel_rung10 as r10  # noqa: E402
 import sp11_stick_bundle_panel_rung11 as r11  # noqa: E402
 import sp11_stick_bundle_panel_rung12 as r12  # noqa: E402
+import sp11_stick_bundle_panel_rung13 as r13  # noqa: E402
 
-ACK = (r5, r6, r7, r8, r9, r10, r11, r12)  # the modules of the acknowledging monitor's records (K13 to K20)
+ACK = (r5, r6, r7, r8, r9, r10, r11, r12, r13)  # the modules of the acknowledging monitor's records (K13 to K21)
 KEY3, KEY4, KEY5, KEY6 = 'console+cpus=1', 'console+cpus=1+let_panic', 'console+cpu_boot_timeout_secs=120+let_panic', 'console+cpu_boot_timeout_secs=90+let_panic'
 KEY7 = f'console+cpu_boot_timeout_secs=120+let_panic+{ch.RUNG7_PROFILE}'
 KEY8 = f'console+cpu_boot_timeout_secs=120+let_panic+{ch.RUNG8_PROFILE}'
@@ -31,6 +32,7 @@ KEY9 = f'console+cpu_boot_timeout_secs=360+let_panic+{ch.RUNG9_PROFILE}'
 KEY10 = KEY9 + '+isc'
 KEY11 = f'console+cpu_boot_timeout_secs=360+let_panic+{ch.RUNG11_PROFILE}+isc'
 KEY12 = f'console+cpu_boot_timeout_secs=360+let_panic+{ch.RUNG12_PROFILE}+isc'
+KEY13 = KEY12 + f'+box{ch.RUNG13_BOX_S}'      # rung 13: rung 12's guest profile with the box of 90 s; the panel dict's `key_tail` is what kind_key adds
 
 
 def rung_of(panel):
@@ -42,7 +44,7 @@ def rung_of(panel):
         return rp
     if panel.get('profile'):
         if panel['profile'] == ch.RUNG12_PROFILE:
-            return r12
+            return r13 if panel.get('rung13') else r12
         if panel['profile'] == ch.RUNG11_PROFILE:
             return r11
         return r10 if panel.get('isc') else {ch.RUNG8_PROFILE: r8, ch.RUNG9_PROFILE: r9}.get(panel['profile'], r7)
@@ -60,6 +62,7 @@ def extend(words):
     words[KEY10] = r10.guide_words(words[KEY9])      # rung 10 (K18): rung 9's words with an ISC in the RAM disk
     words[KEY11] = r11.guide_words(words[KEY10])     # rung 11 (K19): rung 10's words with the virtual SEP service
     words[KEY12] = r12.guide_words(words[KEY11])     # rung 12 (K20): rung 11's words with the xART service of the virtual SEP
+    words[KEY13] = r13.guide_words(words[KEY12])     # rung 13 (K21): rung 12's words with the box of 90 s
     return words
 
 

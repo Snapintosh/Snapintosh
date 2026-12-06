@@ -64,7 +64,7 @@ def kind_key(real):
     and `+isc` when the guest's RAM disk holds an ISC (rung 10)."""
     facts = real.get('panel_facts') or {}
     return (real['panel'] + (f'+{real["boot_arg"]}' if real.get('boot_arg') else '') + ('+let_panic' if real.get('let_panic') else '')
-            + (f'+{facts["profile"]}' if facts.get('profile') else '') + ('+isc' if facts.get('isc') else ''))
+            + (f'+{facts["profile"]}' if facts.get('profile') else '') + ('+isc' if facts.get('isc') else '') + facts.get('key_tail', ''))
 
 # What section 3c cites and what each citation rests on: (file, first line, last line, fragments that must all be somewhere on those lines). The text below
 # is held to this table by tools/test-sp11-stick-monitor-panel.py in both directions: a path:line in the text that is not here, and an entry whose fragment is

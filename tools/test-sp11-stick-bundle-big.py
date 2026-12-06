@@ -770,7 +770,7 @@ class Pair(unittest.TestCase):
         for form in ch.ACK_FORMS[:4]:
             self.assertFalse(ch.let_panic_form_ok(form[0], form[1], 300, 'ack', ch.FORM_PROFILE.get(form)))
         self.assertTrue(ch.let_panic_form_ok(*ch.RUNG9_FORM[:3], 'ack', ch.RUNG9_PROFILE), 'a box of 300 s is the form of rung 9 (K17) and of no other')
-        self.assertEqual(sorted(ch.ACK_FORMS, key=lambda f: (f[2], len(f), f[3:])), [ch.RUNG5_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM, ch.RUNG12_FORM])
+        self.assertEqual(sorted(ch.ACK_FORMS, key=lambda f: (f[2], len(f), f[3:])), [ch.RUNG5_FORM, ch.RUNG13_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM, ch.RUNG12_FORM])
         import sp11_stick_wrapper_build as wb
         self.assertEqual((wb.ROOT_CARRY_BOX_MAX_S, wb.ROOT_CARRY_FILE_MAX), (m1.ROOT_CARRY_BOX_MAX_S, sb.FILE_MAX_BIG))
         self.assertEqual(wb.ROOT_CARRY_DEFINES, ('-DSNAP_SP11_STICK_ROOT_CARRY=1', '-DSP11_STICK_MONITOR_BOX_MAX_S=1200u'))

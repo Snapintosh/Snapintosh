@@ -46,9 +46,9 @@ RUNG11_PROFILES = (SEP,)                # the profiles that the form of rung 11 
 XARS = NAMES[12]                        # j700ap-26A428-m1-quiet-rtc-acm-sep-xars: the virtual SEP profile with the xART service (flags 15), the profile of rung 12's record (RUNG12_PROFILES)
 RUNG12_PROFILES = (XARS,)               # the profiles that the form of rung 12 admits (docs/SP11-VIRTUAL-SEP.md section 6)
 FORM_PROFILES = (*RUNG7_PROFILES, *RUNG8_PROFILES, *RUNG9_PROFILES, *RUNG11_PROFILES, *RUNG12_PROFILES)
-RUNG_OF = {QUIET: 7, RTC: 8, ROOT: 9, SEP: 11, XARS: 12}   # the rung whose record a profile belongs to
+RUNG_OF = {QUIET: 7, RTC: 8, ROOT: 9, SEP: 11, XARS: 12}   # the rung whose record a profile belongs to; rung 13 (ch.RUNG13_FORM) is rung 12's profile with another box
 assert (QUIET == ch.RUNG7_PROFILE and RTC == ch.RUNG8_PROFILE and ROOT == ch.RUNG9_PROFILE and SEP == ch.RUNG11_PROFILE and XARS == ch.RUNG12_PROFILE
-        and ch.FORM_PROFILE == {ch.RUNG7_FORM: QUIET, ch.RUNG8_FORM: RTC, ch.RUNG9_FORM: ROOT, ch.RUNG11_FORM: SEP, ch.RUNG12_FORM: XARS})      # the forms' own constants are the menu's names
+        and ch.FORM_PROFILE == {ch.RUNG7_FORM: QUIET, ch.RUNG8_FORM: RTC, ch.RUNG9_FORM: ROOT, ch.RUNG11_FORM: SEP, ch.RUNG12_FORM: XARS, ch.RUNG13_FORM: XARS})      # the forms' own constants are the menu's names
 
 
 def mark_of(name):
@@ -63,7 +63,7 @@ def mark_of(name):
 def check_form(profile, boot_arg, let_panic, cpu_start, panel, is_m1, box_s=None):
     """The form of a guest profile, checked before any guest is built: a profile other than the default belongs to the record of rung 7 (quiet), of rung 8 (quiet-rtc), of rung 9 (quiet-rtc-acm), of rung 11
     (quiet-rtc-acm-sep) or of rung 12 (quiet-rtc-acm-sep-xars) and to no other (the monitor entry run, the acknowledging monitor, --let-panic, the panel as the console and the word and the box of its own form:
-    ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM and ch.RUNG12_FORM, each with its own profile: let_panic_form_ok), and to a profile of FORM_PROFILES only. `box_s` None leaves the box out (the label's
+    ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM and ch.RUNG12_FORM, each with its own profile: let_panic_form_ok; rung 13's ch.RUNG13_FORM has rung 12's profile and the box of 90 s), and to a profile of FORM_PROFILES only. `box_s` None leaves the box out (the label's
     check). GUEST_PROFILE_REFUSED, naming what is missing. The other direction, a form of rungs 7 to 12 without a profile, is m1.check_let_panic's."""
     if profile in (None, DEFAULT):
         return
@@ -71,10 +71,11 @@ def check_form(profile, boot_arg, let_panic, cpu_start, panel, is_m1, box_s=None
         raise ch.Refused('GUEST_PROFILE_REFUSED', f'--guest-profile {profile}: the records of rungs 7 to 12 are written for {QUIET}, {RTC}, {ROOT}, {SEP} and {XARS} only, because their predictions and their falsifiers are for '
                                                   'the roots that quiet withdraws, the clock that quiet-rtc binds, the mount that quiet-rtc-acm is for, the SEP service that quiet-rtc-acm-sep adds and the xART service that '
                                                   'quiet-rtc-acm-sep-xars adds to it, and nothing is predicted for any other set (UNKNOWN); the other names stay in the menu until a record text exists for them')
-    form = next(f for f, p in ch.FORM_PROFILE.items() if p == profile)
+    forms = [f for f, p in ch.FORM_PROFILE.items() if p == profile]
     if not (is_m1 and let_panic and cpu_start == 'ack' and ch.let_panic_form_ok(panel, boot_arg, box_s, cpu_start, profile)):
-        raise ch.Refused('GUEST_PROFILE_REFUSED', f'--guest-profile {profile} is the record of rung {RUNG_OF[profile]}: --m1-run --panel {form[0]} --cpu-start ack --let-panic --boot-arg {form[1]} '
-                                                  f'--time-box-s {form[2]}, and no other form carries a record text that is true of a profile guest (docs/SP11-M1-GUEST-PROFILES.md section 5)')
+        form, boxes = forms[0], ' or '.join(str(f[2]) for f in forms)
+        raise ch.Refused('GUEST_PROFILE_REFUSED', f'--guest-profile {profile} is the record of rung {RUNG_OF[profile]}{" (rung 13: the box " + str(ch.RUNG13_BOX_S) + " s)" if len(forms) > 1 else ""}: --m1-run --panel {form[0]} '
+                                                  f'--cpu-start ack --let-panic --boot-arg {form[1]} --time-box-s {boxes}, and no other form carries a record text that is true of a profile guest (docs/SP11-M1-GUEST-PROFILES.md section 5)')
 
 
 def check_root(profile, has_root):

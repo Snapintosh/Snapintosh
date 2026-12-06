@@ -120,13 +120,13 @@ def oracle(form):
 class Form(unittest.TestCase):
     def test_the_form_is_the_fourth_of_a_closed_list_of_four_and_carries_the_clock_profile(self):
         self.assertEqual((ch.RUNG8_FORM, m1.RUNG8_FORM, ch.RUNG8_PROFILE, gpb.RTC, gpb.RUNG8_PROFILES), (('console', F, 120, RTC), ('console', F, 120, RTC), 'j700ap-26A428-m1-quiet-rtc', RTC, (RTC,)))
-        self.assertEqual(ch.ACK_FORMS, (ch.RUNG5_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM, ch.RUNG12_FORM), 'rung 8 is the fourth; rung 9 (K17) is the fifth, rung 11 (K19) the sixth, rung 12 (K20) the seventh and there is no eighth')
-        self.assertEqual(ch.FORM_PROFILE, {ch.RUNG7_FORM: Q, ch.RUNG8_FORM: RTC, ch.RUNG9_FORM: gpb.ROOT, ch.RUNG11_FORM: gpb.SEP, ch.RUNG12_FORM: gpb.XARS})
+        self.assertEqual(ch.ACK_FORMS, (ch.RUNG5_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM, ch.RUNG12_FORM, ch.RUNG13_FORM), 'rung 8 is the fourth; rung 9 (K17) is the fifth, rung 11 (K19) the sixth, rung 12 (K20) the seventh, rung 13 (K21) the eighth and there is no ninth')
+        self.assertEqual(ch.FORM_PROFILE, {ch.RUNG7_FORM: Q, ch.RUNG8_FORM: RTC, ch.RUNG9_FORM: gpb.ROOT, ch.RUNG11_FORM: gpb.SEP, ch.RUNG12_FORM: gpb.XARS, ch.RUNG13_FORM: gpb.XARS})
         self.assertEqual(gpb.FORM_PROFILES, (Q, RTC, gpb.ROOT, gpb.SEP, gpb.XARS))
         self.assertEqual(ch.RUNG8_FORM[:3], ch.RUNG7_FORM, 'rung 8 is rung 7\'s box and word: the profile alone tells the two forms apart')
         self.assertEqual((m1.BOOT_ARGS[F], m1.BOOT_ARG_CPU_START[F], m1.RUNG6_BOX_S, m1.BOX_MAX_S), ('ACKPANIC-', 'ack', 120, 120), 'rung 8 asks rung 6\'s box (D5\'\') and rung 5\'s word')
         self.assertEqual(sorted(m1.BOOT_ARGS), sorted([P, F, W90, 'cpu_boot_timeout_secs=360']), 'one boot argument was added, by K17')
-        self.assertEqual(ch.LET_PANIC_FORMS_TEXT.count('--guest-profile'), 5)
+        self.assertEqual(ch.LET_PANIC_FORMS_TEXT.count('--guest-profile'), 6)
         self.assertEqual(gpb.mark_of(RTC), 'R-')
         self.assertEqual(ch.let_panic_form_ok('console', F, 120, 'ack', RTC), True)
         self.assertEqual([ch.let_panic_form_ok('console', F, 120, 'ack', None), ch.let_panic_form_ok('console', F, 60, 'ack', RTC), ch.let_panic_form_ok('console', W90, 120, 'ack', RTC),
