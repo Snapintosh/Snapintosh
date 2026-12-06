@@ -241,7 +241,7 @@ def decision_lines(real, box_s):
         *wrap('THE SHA-256 OF EXACTLY THIS TEXT, WHEN THE OPERATOR APPROVES IT, ALSO DECIDES D4: this run may store to RAM, to EL2 system registers and to the GIC, in '
               'the three classes ram, el2_sysreg and gic exactly as section 3 lists them, and in no other class. Nothing else decides D4, and a changed byte of this '
               'text is another record.'),
-        *(wrap(words(real)['decides']) if words(real).get('decides') else ()),
+        *(wrap(said(real, 'decides', box_s)) if words(real).get('decides') else ()),
         *(words(real)['why'](real) if words(real).get('why') else ()),
         *wrap('Approving this text covers ONE boot of this stick. A boot that printed PAYLOAD CALL 0 has spent the approval, and so has a boot whose film does not show '
               'whether it did (section 5c, THIS APPROVAL COVERS ONE BOOT).'),
@@ -317,7 +317,7 @@ def outcome_lines(real, box_s):
                    f'so TICKS <= '
                    f'{box_s * TICKS_PER_S:,} proves row e, and a larger value neither proves nor fails it (row e is then UNKNOWN unless the stop is MON STOP WATCHDOG, '
                    'the monitor\'s own deadline);'),
-        *item('f', 'no disk was written: nothing in the run\'s code writes one (section 3), and the stick is byte-identical after the run but for the Shell\'s marker and, once the '
+        *item('f', 'no disk was written: nothing in the run\'s code writes one (section 3), and the stick is byte-identical after the run but for the Shell\'s marker' + said(real, 'row_f', box_s) + ' and, once the '
                    'Mac has mounted the stick, its .fseventsd entry, which the coordinator re-reads;'),
         *item('g', 'the A16 monitor is byte-identical with the new gate off (tools/monitor_baseline.py IDENTICAL): a host check of the coordinator, on no page.'),
         *wrap('A STAGE-2 FAULT WITH AN IPA IS SUCCESS' + said(real, 'fault_note', box_s) + ': MON STOP S2_FAULT, with the guest PC, the IPA in A= and ESR_EL2 in B=, is the kernel stopping at its first device '

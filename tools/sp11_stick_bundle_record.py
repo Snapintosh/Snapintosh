@@ -460,7 +460,7 @@ def record_text(r):
         f'work_base {p["work_base"]:#x}  work_size {p["work_size"] // MIB} MiB',
         f'   place_base {p["place_base"]:#x}  place_end {p["place_base"] + p["place_size"]:#x}  (limit 2^36)', *((pn.placement_line(panel),) if panel else ()), '',
         f'3. Store classes authorised (PIN.DAT authorised_stores = {r["stores"]})']
-    m1_touches = {**M1_TOUCHES, 'gic': m1t.gic_lines(cap=m1t.bm.box_cap(m1['image']['sha256']))} if m1 else None
+    m1_touches = m1t.ring_touches({**M1_TOUCHES, 'gic': m1t.gic_lines(cap=m1t.bm.box_cap(m1['image']['sha256']))}, m1['image']['sha256']) if m1 else None
     touches = (pn.touches(m1_touches, panel) if panel else m1_touches) if m1 else (
         gq.TOUCHES if r.get('gic_quarantine') else GIC_STOP_TOUCHES) if r.get('gic_stop') else TOUCHES
     if r.get('gic_stop'):

@@ -489,7 +489,7 @@ class Meaning(unittest.TestCase):
         for key, entry in m1g.PANEL.items():
             panel, _, word = key.partition('+')         # a record whose guest has a boot-arg word of its own is the panel's key and `+word` (kind_key of tools/sp11_stick_bundle_panel.py)
             if word.endswith(('+' + ch.RUNG7_PROFILE, '+' + ch.RUNG8_PROFILE, '+' + ch.RUNG9_PROFILE, '+' + ch.RUNG9_PROFILE + '+isc', '+' + ch.RUNG11_PROFILE + '+isc', '+' + ch.RUNG12_PROFILE + '+isc',
-                              '+' + ch.RUNG12_PROFILE + f'+isc+box{ch.RUNG13_BOX_S}', '+' + ch.RUNG12_PROFILE + f'+isc+box{ch.RUNG14_BOX_S}')):
+                              '+' + ch.RUNG12_PROFILE + f'+isc+box{ch.RUNG13_BOX_S}', '+' + ch.RUNG12_PROFILE + f'+isc+box{ch.RUNG14_BOX_S}', '+' + ch.RUNG12_PROFILE + '+isc+ring')):
                 continue    # the key of a guest with a profile needs the builder's comparison with the guest before it: tools/test-sp11-stick-monitor-rung7.py (-rung8.py, -rung9.py, -rung10.py, -rung11.py, -rung12.py, -rung13.py, -rung14.py) builds that record
             with self.subTest(key):
                 self.assertIn(flat(entry['rung']), flat(text_of(real={**REAL, 'panel': panel, **({'boot_arg': word} if word else {})})))

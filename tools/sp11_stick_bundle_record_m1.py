@@ -382,3 +382,27 @@ PLACED_LINES = (
     '   monitor VTTBR_EL2: const_region_seal*2, vcpu_arch_prepare, xnuboot_report',
     '   monitor WFE: early_off, secondary_power_off',
     '   monitor data words: 0xd5184002*3, 0xd518402c, 0xd5184032, 0xd5184033')
+
+# The placed entries of the evidence-ring monitor (xnuboot.bin 004017f6..., tools/sp11_stick_bundle_rung17.py): the same binary but for three more holders of DC CIVAC, evr_record (the sample's two cache lines),
+# xnuboot_setup (the zeroing of the ring) and a fourth xnuboot_report (the final record); `placed --binary monitor` on its ELF prints exactly this block (a test compares them). No register, SYS operation or data word is new.
+RING_CIVAC_LINES = (
+    '   monitor DC CIVAC: adreno_guest_cache, adreno_guest_fill32*2, adreno_guest_ib*5, adreno_mirror,',
+    '      adreno_ring_kick, adreno_ring_reserve, aes_dma_publish, attr_clean_finish, command*5,',
+    '      const_region_seal, evr_record, fence_at*2, gpu_prepare*3, guard_write, kernel_publish_cpu,',
+    '      monitor_call_impl, secondary_release, sep_pnon_query, sep_sks_publish, sep_xars_slot,',
+    '      sptm_attr_clean, sptm_publish, sptm_retype_user_exec, transaction_publish*2, user_live_alloc,',
+    '      user_live_write, user_private_write, user_publish_view, user_root_install, vcpu_arch_prepare,',
+    '      vcpu_stage2_prepare, xnuboot_report*4, xnuboot_setup')
+_CIVAC_AT = next(i for i, line in enumerate(PLACED_LINES) if line.startswith('   monitor DC CIVAC:'))
+_CVAC_AT = next(i for i, line in enumerate(PLACED_LINES) if line.startswith('   monitor DC CVAC:'))
+RING_PLACED_LINES = (*PLACED_LINES[:_CIVAC_AT], *RING_CIVAC_LINES, *PLACED_LINES[_CVAC_AT:])
+
+
+def ring_touches(touches, monitor_sha256):
+    """`touches` (M1_TOUCHES of tools/sp11_stick_bundle_record.py with the gic lines) with the placed entries of the evidence-ring monitor in place of the default monitor's when `monitor_sha256` is that pair's
+    SNAPMON-M1-ACK.BIN (bm.RING_PAIRS); the same dict otherwise. The placed entries are the end of the el2_sysreg class."""
+    if monitor_sha256 not in bm.RING_PAIRS:
+        return touches
+    el2 = touches['el2_sysreg']
+    assert el2[-len(PLACED_LINES):] == PLACED_LINES, 'the placed entries are the end of the el2_sysreg class'
+    return {**touches, 'el2_sysreg': (*el2[:-len(PLACED_LINES)], *RING_PLACED_LINES)}

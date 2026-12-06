@@ -91,7 +91,7 @@ class Form(unittest.TestCase):
 
     def test_the_form_is_the_second_of_a_closed_list_of_four_and_nothing_else_is_admitted(self):
         self.assertEqual((ch.RUNG6_FORM, m1.RUNG6_FORM, m1.RUNG6_BOX_S, m1.BOX_MAX_S), (('console', W90, 120), ('console', W90, 120), 120, 120))
-        self.assertEqual(REAL_FORMS, (ch.RUNG5_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM, ch.RUNG12_FORM, ch.RUNG13_FORM, ch.RUNG14_FORM), 'rung 5\'s form is the first, rung 6\'s the second, rung 7\'s (K15, with its guest profile) the third, rung 8\'s (K16) the fourth, rung 9\'s (K17) the fifth, rung 11\'s (K19, rung 9\'s with the SEP profile) the sixth, rung 12\'s (K20, that with the xART service) the seventh, rung 13\'s (K21, that with the box of 90 s) the eighth and rung 14\'s (K22, with the box of 110 s) the ninth: no tenth')
+        self.assertEqual(REAL_FORMS, (ch.RUNG5_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM, ch.RUNG12_FORM, ch.RUNG13_FORM, ch.RUNG14_FORM, ch.RUNG17_FORM), 'rung 5\'s form is the first, rung 6\'s the second, rung 7\'s (K15, with its guest profile) the third, rung 8\'s (K16) the fourth, rung 9\'s (K17) the fifth, rung 11\'s (K19, rung 9\'s with the SEP profile) the sixth, rung 12\'s (K20, that with the xART service) the seventh, rung 13\'s (K21, that with the box of 90 s) the eighth and rung 14\'s (K22, with the box of 110 s) the ninth: no tenth')
         self.assertEqual(m1.BOOT_ARG_CPU_START[W90], 'ack')
         self.assertEqual(r6.WORD, W90)
         self.assertEqual(r6.LINE, pn.command_line('console', W90))

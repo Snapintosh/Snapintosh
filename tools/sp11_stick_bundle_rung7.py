@@ -115,7 +115,11 @@ def with_guest(panel, profile, facts, chunks, table, guest, nodes, isc=None):
         import sp11_stick_bundle_rung8 as r8b
         return r8b.with_guest(panel, profile, facts, chunks, table, guest, nodes)
     if profile == ch.RUNG12_PROFILE:      # rungs 12 to 14: rung 11's guest with the xART service, compared with rung 11's own guest (tools/sp11_stick_bundle_rung12.py); rung 13's box of 90 s, compared with rung 12's finished table, and rung 14's of 110 s, with rung 13's
+        import sp11_stick_bundle_m1 as m1
         box_s = ((panel or {}).get('run') or {}).get('box_s')
+        if ((panel or {}).get('run') or {}).get('monitor') in m1.RING_PAIRS or facts['build_label'] in m1.RING_USES:      # rung 17: rung 12's guest under the evidence-ring pair (tools/sp11_stick_bundle_rung17.py); it refuses every other box, label or pair
+            import sp11_stick_bundle_rung17 as r17b
+            return r17b.with_guest(panel, profile, facts, chunks, table, guest, nodes, isc)
         if box_s == ch.RUNG14_BOX_S:
             import sp11_stick_bundle_rung14 as r14b
             return r14b.with_guest(panel, profile, facts, chunks, table, guest, nodes, isc)

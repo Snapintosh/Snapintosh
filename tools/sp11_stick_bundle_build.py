@@ -544,7 +544,7 @@ def prepare(a, kind, before_filler=None):
     m1_facts = m1.read_report(read_m1_report(m1_path), monitor, reporter, efi, cpu_start) if m1_path is not None else None
     if m1_facts:
         m1.check_pair_box(a.time_box_s, m1_facts['image']['sha256'])      # the report does not carry the pair's box cap
-        m1.check_pair_form(cpu_start, boot_arg, m1_facts['image']['sha256'], m1_facts['reporter']['sha256'], profile)
+        m1.check_pair_form(cpu_start, boot_arg, m1_facts['image']['sha256'], m1_facts['reporter']['sha256'], profile, a.time_box_s, facts['build_label'])
     declared = declared_ranges(a.declared)
     early = pack_pin(pin_fields(facts, place, stores, DUMMY, DUMMY, dict(guest_file_size=1024, guest_chunk_count=1, guest_file_sha256=DUMMY,
                                                                        guest_index_sha256=DUMMY)), check=False)

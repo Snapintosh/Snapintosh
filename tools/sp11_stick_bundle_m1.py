@@ -90,11 +90,22 @@ ROOT_CARRY_BOX_MAX_S = 1200
 ROOT_CARRY_MONITOR_SHA256 = '6af26a840736a7148e8b213ffc5c2e4e57fc4f4e3fbfb271380f382205e0e456'
 ROOT_CARRY_REPORTER_SHA256 = '562b9b6eeaf97b87a4fb844d4368543a2f6ba8c28f5363451ba244a97d50bb80'
 ROOT_CARRY_PAIRS = {ROOT_CARRY_MONITOR_SHA256: ROOT_CARRY_REPORTER_SHA256}
+# The pair of rung 17 (docs/SP11-EVIDENCE-RING.md section 6): the root-carry wrapper with the monitor built with -DSNAP_EVIDENCE_RING=1 (xnuboot.bin 004017f6..., 319,119 bytes), which writes a 64 KiB ring into the
+# tail of its work area while the guest runs. It is a different SNAPMON-M1-ACK.BIN from the root-carry pair's; its SNAPREP-M1-ACK.BIN is the root-carry reporter byte for byte (the reporter does not embed the
+# monitor and the monitor's report window has the ring's block outside what the reporter prints). Only the form of rung 17 names it (RUNG17_LABEL, the facts' label RUNG17 with rung 12's box and profile), every
+# other form refuses it (M1_REPORT_MISMATCH) and the form of rung 17 refuses every other pair. The wrapper has the root-carry box cap.
+RING_MONITOR_SHA256 = 'eb62927eed91382ef72105cc520baaaa9986152622d75783ef3cf5791f7f8552'
+RING_REPORTER_SHA256 = ROOT_CARRY_REPORTER_SHA256
+RING_PAIRS = {RING_MONITOR_SHA256: RING_REPORTER_SHA256}
+RING_LABEL = 'M1RUN-ACKPANIC-Z-RUNG17'
+# The extension point for every record that runs under the ring pair: pinned label -> (guest profile, time box). A later rung that runs the ring pair with another guest adds its row here and its
+# own rung module to tools/sp11_stick_bundle_rung7.py's dispatch; the pair, its digests and its box cap are this one's.
+RING_USES = {RING_LABEL: (ch.RUNG12_PROFILE, ch.RUNG17_BOX_S)}
 
 
 def box_cap(monitor_sha256):
-    """The longest time box that the wrapper of the pair with this SNAPMON-M1(-ACK).BIN digest accepts: 5 s for LOW_CAP_MONITORS, ROOT_CARRY_BOX_MAX_S for ROOT_CARRY_PAIRS, BOX_MAX_S for any other."""
-    return ROOT_CARRY_BOX_MAX_S if monitor_sha256 in ROOT_CARRY_PAIRS else LOW_CAP_MONITORS.get(monitor_sha256, BOX_MAX_S)
+    """The longest time box that the wrapper of the pair with this SNAPMON-M1(-ACK).BIN digest accepts: 5 s for LOW_CAP_MONITORS, ROOT_CARRY_BOX_MAX_S for ROOT_CARRY_PAIRS and RING_PAIRS, BOX_MAX_S for any other."""
+    return ROOT_CARRY_BOX_MAX_S if monitor_sha256 in ROOT_CARRY_PAIRS or monitor_sha256 in RING_PAIRS else LOW_CAP_MONITORS.get(monitor_sha256, BOX_MAX_S)
 
 
 def check_pair_box(time_box_s, monitor_sha256):
@@ -115,14 +126,25 @@ ACK_PAIRS = {RUNG5_FORM[1]: (ACK_MONITOR_SHA256, ACK_REPORTER5_SHA256), RUNG6_FO
              ch.RUNG12_PROFILE: (ROOT_CARRY_MONITOR_SHA256, ROOT_CARRY_REPORTER_SHA256)}
 
 
-def check_pair_form(cpu_start, boot_arg, monitor_sha256, reporter_sha256, profile=None):
+def check_pair_form(cpu_start, boot_arg, monitor_sha256, reporter_sha256, profile=None, box_s=None, label=None):
     """M1_REPORT_MISMATCH when the acknowledging pair of a record is not the pair that its form is written for (ACK_PAIRS, by the guest profile when there is one, else by the word). The
-    plain monitor has no table: its records name their pair in their text and are held to it by their approved SHA-256."""
+    plain monitor has no table: its records name their pair in their text and are held to it by their approved SHA-256. The evidence-ring pair (RING_PAIRS) is rung 17's alone: it needs rung 12's profile, the
+    box of rung 12 and the pinned label of rung 17, and the label of rung 17 needs it (`box_s` and `label` None leave those two checks out: the callers that do not know them yet)."""
     key = profile if profile not in (None, ch.GUEST_PROFILE_DEFAULT) else boot_arg
-    if cpu_start == 'ack' and (monitor_sha256, reporter_sha256) != ACK_PAIRS.get(key):
+    if cpu_start != 'ack':
+        return
+    if RING_PAIRS.get(monitor_sha256) == reporter_sha256:
+        uses = [(lab, use) for lab, use in RING_USES.items() if label in (None, lab)]
+        if not any(key == profile_ and box_s in (None, box_) for _, (profile_, box_) in uses):
+            raise ch.Refused('M1_REPORT_MISMATCH', f'the pair (SNAPMON-M1-ACK.BIN {monitor_sha256[:8]}..., SNAPREP-M1-ACK.BIN {reporter_sha256[:8]}...) is the evidence-ring pair, which only the records of RING_USES '
+                                                   f'name (now {", ".join(RING_USES)}: profile and box fixed per label); got the profile/word {key}, the box {box_s} and the label {label}')
+        return
+    if (monitor_sha256, reporter_sha256) != ACK_PAIRS.get(key):
         want = ACK_PAIRS.get(key, ('none',) * 2)
         raise ch.Refused('M1_REPORT_MISMATCH', f'the pair (SNAPMON-M1-ACK.BIN {monitor_sha256[:8]}..., SNAPREP-M1-ACK.BIN {reporter_sha256[:8]}...) is not the pair that the record of '
                                                f'{key} is written for ({want[0][:8]}... and {want[1][:8]}...)')
+    if label in RING_USES:
+        raise ch.Refused('M1_REPORT_MISMATCH', f'the pinned label {label} is a record that runs under the evidence-ring pair ({RING_MONITOR_SHA256[:8]}...), not under SNAPMON-M1-ACK.BIN {monitor_sha256[:8]}...')
 TEST_TOOL = 'wi4b-test-only'        # the `tool` field of the LOCAL TEST RECORD that the host tests build a monitor with: never the unit's
 PARAMS_BYTES = 0x2410       # sizeof(struct params) (probes/xnuboot/report_layout.c): the wrapper refuses a shorter chunk before the call
 # What the monitor would do with these words (docs/SP11-STICK-MONITOR.md section 10): gpu.flags opens the GPU paths (one SMC among them),

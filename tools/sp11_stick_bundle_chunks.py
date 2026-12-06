@@ -60,13 +60,20 @@ RUNG13_FORM = (*RUNG12_FORM[:2], RUNG13_BOX_S, RUNG12_PROFILE)
 # after the first kernel text) than boot 35's 90 s, which the monitor ended on its own with no restart to the end of the film. The profile is rung 12's; PARAMS word 24 is the only word that differs from rung 13's.
 RUNG14_BOX_S = 110
 RUNG14_FORM = (*RUNG12_FORM[:2], RUNG14_BOX_S, RUNG12_PROFILE)
+# Rung 17 (docs/SP11-EVIDENCE-RING.md section 6) is rung 12's guest byte for byte (the box 300 s, the profile, GUEST.DAT) under a different MONITOR PAIR: the one built with -DSNAP_EVIDENCE_RING=1, whose EL2 timer
+# tick writes a 64 KiB ring into the tail of the monitor's work area. Nothing in the guest tells it from rung 12's, so the form carries a fifth element, the tag of the pair, and the pair itself is pinned by
+# digest in tools/sp11_stick_bundle_m1.py (RING_MONITOR_SHA256) and held to this form by tools/sp11_stick_bundle_rung17.py.
+RUNG17_BOX_S, RUNG17_TAG = RUNG12_FORM[2], 'evidence-ring'
+RUNG17_FORM = (*RUNG12_FORM, RUNG17_TAG)
 ROOT_PROFILES = (RUNG9_PROFILE, RUNG11_PROFILE, RUNG12_PROFILE)     # the profiles of the root-mount forms: a RAM-disk root, the credential manager's software mode and the root-carry pair
 RUNG9_RAM_MIB = 6144            # the guest's RAM of the form: the proposal of docs/SP11-STICK-ROOT.md, which leaves 4,131 MiB of it free after the 1.86 GiB RAM disk
-ACK_FORMS = (RUNG5_FORM, RUNG6_FORM, RUNG7_FORM, RUNG8_FORM, RUNG9_FORM, RUNG11_FORM, RUNG12_FORM, RUNG13_FORM, RUNG14_FORM)
-FORM_PROFILE = {RUNG7_FORM: RUNG7_PROFILE, RUNG8_FORM: RUNG8_PROFILE, RUNG9_FORM: RUNG9_PROFILE, RUNG11_FORM: RUNG11_PROFILE, RUNG12_FORM: RUNG12_PROFILE, RUNG13_FORM: RUNG12_PROFILE, RUNG14_FORM: RUNG12_PROFILE}   # the guest profile of each form that carries one; every other form has the base board's
+ACK_FORMS = (RUNG5_FORM, RUNG6_FORM, RUNG7_FORM, RUNG8_FORM, RUNG9_FORM, RUNG11_FORM, RUNG12_FORM, RUNG13_FORM, RUNG14_FORM, RUNG17_FORM)
+FORM_PROFILE = {RUNG7_FORM: RUNG7_PROFILE, RUNG8_FORM: RUNG8_PROFILE, RUNG9_FORM: RUNG9_PROFILE, RUNG11_FORM: RUNG11_PROFILE, RUNG12_FORM: RUNG12_PROFILE, RUNG13_FORM: RUNG12_PROFILE, RUNG14_FORM: RUNG12_PROFILE,
+                RUNG17_FORM: RUNG12_PROFILE}   # the guest profile of each form that carries one; every other form has the base board's
+# Rung 17's text would repeat rung 12's (the same panel, word, box and profile: the pair, not the options, tells them apart), so a repeated form text is said once.
 LET_PANIC_FORMS_TEXT = (f'--panel {LET_PANIC_FORM[0]} --boot-arg {LET_PANIC_FORM[1]} --time-box-s {LET_PANIC_FORM[2]} (the plain monitor) or, with --cpu-start ack, '
-                        + ' or '.join(f'--panel {form[0]} --boot-arg {form[1]} --time-box-s {form[2]}' + (f' --guest-profile {FORM_PROFILE[form]}' if form in FORM_PROFILE else '')
-                                      for form in ACK_FORMS))
+                        + ' or '.join(dict.fromkeys(f'--panel {form[0]} --boot-arg {form[1]} --time-box-s {form[2]}' + (f' --guest-profile {FORM_PROFILE[form]}' if form in FORM_PROFILE else '')
+                                                    for form in ACK_FORMS)))
 
 
 def let_panic_form_ok(panel, boot_arg, box_s, cpu_start='stop', profile=None, any_profile=False):

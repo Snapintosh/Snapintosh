@@ -179,9 +179,9 @@ def universe(sep_bytes=0x10000):
 
 class Form(unittest.TestCase):
     def test_the_closed_list_is_nine_forms_and_the_sep_form_is_rung_9s_box_and_word_with_its_own_profile(self):
-        self.assertEqual(ch.ACK_FORMS, (ch.RUNG5_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM, ch.RUNG12_FORM, ch.RUNG13_FORM, ch.RUNG14_FORM))
+        self.assertEqual(ch.ACK_FORMS, (ch.RUNG5_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM, ch.RUNG12_FORM, ch.RUNG13_FORM, ch.RUNG14_FORM, ch.RUNG17_FORM))
         self.assertEqual(ch.RUNG11_FORM, (*ch.RUNG9_FORM[:3], SEP))
-        self.assertEqual(ch.FORM_PROFILE, {ch.RUNG7_FORM: gpb.QUIET, ch.RUNG8_FORM: gpb.RTC, ch.RUNG9_FORM: gpb.ROOT, ch.RUNG11_FORM: SEP, ch.RUNG12_FORM: gpb.XARS, ch.RUNG13_FORM: gpb.XARS, ch.RUNG14_FORM: gpb.XARS})
+        self.assertEqual(ch.FORM_PROFILE, {ch.RUNG7_FORM: gpb.QUIET, ch.RUNG8_FORM: gpb.RTC, ch.RUNG9_FORM: gpb.ROOT, ch.RUNG11_FORM: SEP, ch.RUNG12_FORM: gpb.XARS, ch.RUNG13_FORM: gpb.XARS, ch.RUNG14_FORM: gpb.XARS, ch.RUNG17_FORM: gpb.XARS})
         self.assertEqual((gpb.FORM_PROFILES, gpb.RUNG_OF[SEP], gpb.mark_of(SEP), ch.ROOT_PROFILES), ((gpb.QUIET, gpb.RTC, gpb.ROOT, SEP, gpb.XARS), 11, 'P-', (gpb.ROOT, SEP, gpb.XARS)))
         self.assertEqual(ch.LET_PANIC_FORMS_TEXT.count('--guest-profile'), 7)
         for box, word in ((300, ch.RUNG9_FORM[1]),):

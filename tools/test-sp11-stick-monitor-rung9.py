@@ -155,8 +155,8 @@ class Form(unittest.TestCase):
     def test_the_form_is_the_fifth_of_a_closed_list_of_five_and_carries_the_root_profile(self):
         self.assertEqual((ch.RUNG9_FORM, ch.RUNG9_PROFILE, gpb.ROOT, gpb.RUNG9_PROFILES, ch.RUNG9_RAM_MIB),
                          (('console', W360, 300, ROOTP), 'j700ap-26A428-m1-quiet-rtc-acm', ROOTP, (ROOTP,), 6144))
-        self.assertEqual(ch.ACK_FORMS, (ch.RUNG5_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM, ch.RUNG12_FORM, ch.RUNG13_FORM, ch.RUNG14_FORM), 'rung 9 is the fifth, rung 11 (K19: the same form with the SEP profile) the sixth, rung 12 (K20: with the xART service as well) the seventh, rung 13 (K21: that with the box of 90 s) the eighth and rung 14 (K22: with the box of 110 s) the ninth')
-        self.assertEqual(ch.FORM_PROFILE, {ch.RUNG7_FORM: Q, ch.RUNG8_FORM: RTC, ch.RUNG9_FORM: ROOTP, ch.RUNG11_FORM: gpb.SEP, ch.RUNG12_FORM: gpb.XARS, ch.RUNG13_FORM: gpb.XARS, ch.RUNG14_FORM: gpb.XARS})
+        self.assertEqual(ch.ACK_FORMS, (ch.RUNG5_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM, ch.RUNG12_FORM, ch.RUNG13_FORM, ch.RUNG14_FORM, ch.RUNG17_FORM), 'rung 9 is the fifth, rung 11 (K19: the same form with the SEP profile) the sixth, rung 12 (K20: with the xART service as well) the seventh, rung 13 (K21: that with the box of 90 s) the eighth and rung 14 (K22: with the box of 110 s) the ninth')
+        self.assertEqual(ch.FORM_PROFILE, {ch.RUNG7_FORM: Q, ch.RUNG8_FORM: RTC, ch.RUNG9_FORM: ROOTP, ch.RUNG11_FORM: gpb.SEP, ch.RUNG12_FORM: gpb.XARS, ch.RUNG13_FORM: gpb.XARS, ch.RUNG14_FORM: gpb.XARS, ch.RUNG17_FORM: gpb.XARS})
         self.assertEqual(gpb.FORM_PROFILES, (Q, RTC, ROOTP, gpb.SEP, gpb.XARS))
         self.assertEqual((m1.BOOT_ARGS[W360], m1.BOOT_ARG_CPU_START[W360]), ('ACKPANIC-', 'ack'))
         self.assertEqual(sorted(m1.BOOT_ARGS), sorted([P, F, W90, W360]), 'one word was added')
