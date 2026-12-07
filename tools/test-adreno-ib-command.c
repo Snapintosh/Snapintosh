@@ -1290,17 +1290,22 @@ static void test_ib_firewall_memcpy_and_a7xx(void)
         CHECK(ib_command(&ib_list, ib_command_bytes, n) == expect);
         CHECK(adreno_resource_list_release(&ib_list, &ibfx_ops) == 0);
     }
-    /* ABI v7 CS direct ST6_CONSTANTS driver-param load: valid 4 vec4 passes; bad count/range/block fails PACKET. */
-    for (int mode = 0; mode < 4; mode++) {
+    /* ABI v7 direct ST6_CONSTANTS loads (VS via GEOM, FS/CS via FRAG): valid loads pass;
+     * zero units, out-of-range dst, or mismatched opcode/block pairings fail PACKET. */
+    for (int mode = 0; mode < 8; mode++) {
         ib_setup();
         ib_standard_fixtures();
         struct ib_pkg k;
         memset(&k, 0, sizeof k);
         uint32_t units = mode == 1 ? 0u : 4u;
         uint32_t dst = mode == 2 ? 253u : 0u; /* 253 + 4 = 257 > 256 */
-        uint32_t blk = mode == 3 ? A7XX_E_SB6_FS_SHADER : A7XX_E_SB6_CS_SHADER;
+        uint32_t op = (mode == 4 || mode == 6 || mode == 7) ? A7XX_E_CP_LOAD_STATE6_GEOM
+                                                            : A7XX_E_CP_LOAD_STATE6_FRAG;
+        uint32_t blk = (mode == 3 || mode == 6) ? A7XX_E_SB6_FS_SHADER
+                     : (mode == 4 || mode == 5) ? A7XX_E_SB6_VS_SHADER
+                                                : A7XX_E_SB6_CS_SHADER;
         uint32_t cnt = 3u + 4u * units;
-        pk_pkt7(&k, A7XX_E_CP_LOAD_STATE6_FRAG, cnt);
+        pk_pkt7(&k, op, cnt);
         pk_word(&k, A7XX_PKT_CP_LOAD_STATE6_0__DST_OFF(dst) |
                     A7XX_PKT_CP_LOAD_STATE6_0__STATE_TYPE(A7XX_E_ST6_CONSTANTS) |
                     A7XX_PKT_CP_LOAD_STATE6_0__STATE_SRC(A7XX_E_SS6_DIRECT) |
@@ -1310,7 +1315,8 @@ static void test_ib_firewall_memcpy_and_a7xx(void)
         for (uint32_t j = 0; j < 4u * units; j++) pk_word(&k, j + 1);
         size_t n = pk_serialize(&k, ib_command_bytes);
         CHECK(ib_standard_list(&ib_list, ib_entries) == 0);
-        CHECK(ib_command(&ib_list, ib_command_bytes, n) == (mode == 0 ? 0 : ADRENO_IB_E_PACKET));
+        int expect = (mode == 0 || mode == 3 || mode == 4) ? 0 : ADRENO_IB_E_PACKET;
+        CHECK(ib_command(&ib_list, ib_command_bytes, n) == expect);
         CHECK(adreno_resource_list_release(&ib_list, &ibfx_ops) == 0);
     }
 #if MONITOR_IB

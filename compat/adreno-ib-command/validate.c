@@ -303,10 +303,12 @@ static int load_state(struct adreno_ib_work *w, uint32_t op, uint32_t at, uint32
         return 0;
     }
 #if SNAP_ADRENO_A7XX
-    /* ABI v7 compute driver params (gen70500 lacks load_shader_consts_via_preamble): direct ST6_CONSTANTS
-     * into CS constant RAM (256 vec4 cap, 4 dwords per vec4). No external address or relocations allowed. */
-    if (op == IB_E(CP_LOAD_STATE6_FRAG) && block == IB_E(SB6_CS_SHADER) &&
-        type == IB_E(ST6_CONSTANTS) && src == IB_E(SS6_DIRECT)) {
+    /* ABI v7 shader immediates & compute driver params (gen70500 lacks load_shader_consts_via_preamble):
+     * direct ST6_CONSTANTS into VS/FS/CS constant RAM (256 vec4 cap, 4 dwords per vec4). No external
+     * address or relocations allowed. */
+    const int a7_const_block = op == IB_E(CP_LOAD_STATE6_GEOM) ? block == IB_E(SB6_VS_SHADER) :
+                               (block == IB_E(SB6_FS_SHADER) || block == IB_E(SB6_CS_SHADER));
+    if (a7_const_block && type == IB_E(ST6_CONSTANTS) && src == IB_E(SS6_DIRECT)) {
         const uint32_t dst = (w0 & IB_PKT(CP_LOAD_STATE6_0__DST_OFF__MASK)) >>
                              IB_PKT(CP_LOAD_STATE6_0__DST_OFF__SHIFT);
         if (!units || units > 256u || dst > 256u - units || count != 3 + 4 * units ||
