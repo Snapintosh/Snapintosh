@@ -9,6 +9,7 @@ BaseSystem APFS upload automatically when already resident in SP11 RAM.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -217,6 +218,7 @@ def main() -> int:
     ap.add_argument('--isc', default='/Users/saeed/Dev/wt-hk/build/r14/isc-three-role.apfs', help='ISC APFS image (xART/Preboot)')
     ap.add_argument('--metal-oled', action='store_true', help='enable Metal-on-OLED mode: CSR_ALLOW_UNRESTRICTED_FS, augmented trustcache, sp11-metal-isc.apfs, -s auto-script')
     ap.add_argument('--trust-additions', default='', help='JSON list of trustcache additions (cdhash/category/flags)')
+    ap.add_argument('--no-cache', action='store_true', help='force full RAMDisk+ISC upload instead of spot-check cache')
     ap.add_argument('--watchdog', type=int, default=90, help='guest time box in seconds')
     ap.add_argument('--extra-boot-args', default='', help='extra words appended to boot-args')
     ap.add_argument('--no-gpu', action='store_true', help='skip sp11gpu.py up (for non-Adreno profiles)')
@@ -224,6 +226,10 @@ def main() -> int:
     ap.add_argument('--msgbuf-out', default='/tmp/sp11-live-msgbuf.txt')
     ap.add_argument('--adopt-out', default=str(ROOT / 'build/sp11-live-adopt.json'))
     args = ap.parse_args()
+
+    # Coordinate exclusive USB-C proxy ownership with tools/sp11-keepalive.py.
+    lock_fd = os.open('/tmp/sp11-q1n1-usb.lock', os.O_CREAT | os.O_RDWR, 0o666)
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
 
     p = qp.connect(serial=qp.SP11_SERIAL)
     info = p.bootinfo()
@@ -330,7 +336,7 @@ def main() -> int:
         step = 1 << 20
         for start, kind, data in runs:
             sz = len(data)
-            if sz >= (256 << 20) and run_cached(p, start, data):
+            if not args.no_cache and sz >= (256 << 20) and run_cached(p, start, data):
                 print(f'  RAMDISK+ISC CACHE HIT at {start:#x} ({sz >> 20} MiB skipped!)', flush=True)
                 continue
             off = 0
@@ -426,12 +432,27 @@ def main() -> int:
         dump_msgbuf_and_kexts(p, ttbr1_root, Path(args.msgbuf_out))
     finally:
         if not args.no_gpu and not args.keep_gpu:
-            print('=== Step 6: Clean GPU quiesce ===', flush=True)
+            print('=== Step 6: Pre-quiesce GPU state & clean quiesce ===', flush=True)
             try:
                 sess = sp11gpu.SP11Session(p, allow_writes=True)
-                # Clear RBBM_GBIF_HALT written by monitor adreno_quiesce() so PREPARE_SLUMBER succeeds
                 if sess.rd32(sp11gpu.GPU_CC_CX_GDS_HW_CTRL) & sp11gpu.GDSC_PWR_ON:
                     if (sess.rd32(sp11gpu.GMU_SPTPRAC_PWR_CLK_STATUS) & 3) == 0:
+                        rbbm_st = sess.rd32(sp11gpu.GPU_BASE + 4 * 0x0210)
+                        rbbm_int = sess.rd32(sp11gpu.GPU_BASE + 4 * 0x0201)
+                        cp_rptr = sess.rd32(sp11gpu.GPU_BASE + 4 * 0x0806)
+                        cp_wptr = sess.rd32(sp11gpu.GPU_BASE + 4 * 0x0807)
+                        cp_ib1_lo = sess.rd32(sp11gpu.GPU_BASE + 4 * 0x0928)
+                        cp_ib1_hi = sess.rd32(sp11gpu.GPU_BASE + 4 * 0x0929)
+                        cp_ib1_rem = sess.rd32(sp11gpu.GPU_BASE + 4 * 0x092a)
+                        cp_st1 = sess.rd32(sp11gpu.GPU_BASE + 4 * 0x0825)
+                        cp_hwf = sess.rd32(sp11gpu.GPU_BASE + 4 * 0x0821)
+                        cp_int = sess.rd32(sp11gpu.GPU_BASE + 4 * 0x0823)
+                        cb0_fsr = sess.rd32(sp11gpu.SMMU_CB_BASE + sp11gpu.SMMU_CB_FSR)
+                        cb0_far = sess.rd32(sp11gpu.SMMU_CB_BASE + 0x60) | (sess.rd32(sp11gpu.SMMU_CB_BASE + 0x64) << 32)
+                        print(f'GPU REGS: RBBM_STATUS={rbbm_st:#010x} RBBM_INT={rbbm_int:#x} RPTR={cp_rptr} WPTR={cp_wptr} '
+                              f'IB1={(cp_ib1_lo|(cp_ib1_hi<<32)):#x} REM={cp_ib1_rem} CP_ST1={cp_st1:#x} '
+                              f'CP_HWF={cp_hwf:#x} CP_INT={cp_int:#x} CB0_FSR={cb0_fsr:#x} CB0_FAR={cb0_far:#x}', flush=True)
+                        # Clear RBBM_GBIF_HALT written by monitor adreno_quiesce() so PREPARE_SLUMBER succeeds
                         sess.wr32(sp11gpu.RBBM_GBIF_HALT, 0)
                 q_out: dict = {}
                 sp11gpu.cmd_quiesce(sess, q_out, argparse.Namespace(arena=hex(GPU_ARENA_BASE)))
