@@ -48,7 +48,7 @@ RUNG12_PROFILES = (XARS,)               # the profiles that the form of rung 12 
 FORM_PROFILES = (*RUNG7_PROFILES, *RUNG8_PROFILES, *RUNG9_PROFILES, *RUNG11_PROFILES, *RUNG12_PROFILES)
 RUNG_OF = {QUIET: 7, RTC: 8, ROOT: 9, SEP: 11, XARS: 12}   # the rung whose record a profile belongs to; rungs 13 and 14 (ch.RUNG13_FORM, ch.RUNG14_FORM) are rung 12's profile with another box, and rung 17 (ch.RUNG17_FORM) is rung 12's profile and box with the evidence-ring pair
 assert (QUIET == ch.RUNG7_PROFILE and RTC == ch.RUNG8_PROFILE and ROOT == ch.RUNG9_PROFILE and SEP == ch.RUNG11_PROFILE and XARS == ch.RUNG12_PROFILE
-        and ch.FORM_PROFILE == {ch.RUNG7_FORM: QUIET, ch.RUNG8_FORM: RTC, ch.RUNG9_FORM: ROOT, ch.RUNG11_FORM: SEP, ch.RUNG12_FORM: XARS, ch.RUNG13_FORM: XARS, ch.RUNG14_FORM: XARS, ch.RUNG17_FORM: XARS})      # the forms' own constants are the menu's names
+        and ch.FORM_PROFILE == {ch.RUNG7_FORM: QUIET, ch.RUNG8_FORM: RTC, ch.RUNG9_FORM: ROOT, ch.RUNG11_FORM: SEP, ch.RUNG12_FORM: XARS, ch.RUNG13_FORM: XARS, ch.RUNG14_FORM: XARS, ch.RUNG17_FORM: XARS, ch.RUNG18_FORM: XARS})      # the forms' own constants are the menu's names
 
 
 def mark_of(name):
@@ -74,7 +74,7 @@ def check_form(profile, boot_arg, let_panic, cpu_start, panel, is_m1, box_s=None
     forms = [f for f, p in ch.FORM_PROFILE.items() if p == profile]
     if not (is_m1 and let_panic and cpu_start == 'ack' and ch.let_panic_form_ok(panel, boot_arg, box_s, cpu_start, profile)):
         form, boxes = forms[0], ' or '.join(dict.fromkeys(str(f[2]) for f in forms))
-        raise ch.Refused('GUEST_PROFILE_REFUSED', f'--guest-profile {profile} is the record of rung {RUNG_OF[profile]}{" (rung 13: the box " + str(ch.RUNG13_BOX_S) + " s; rung 14: the box " + str(ch.RUNG14_BOX_S) + " s; rung 17: the box of rung 12 with the evidence-ring pair)" if len(forms) > 1 else ""}: --m1-run --panel {form[0]} '
+        raise ch.Refused('GUEST_PROFILE_REFUSED', f'--guest-profile {profile} is the record of rung {RUNG_OF[profile]}{" (rung 13: the box " + str(ch.RUNG13_BOX_S) + " s; rung 14: the box " + str(ch.RUNG14_BOX_S) + " s; rung 17: the box of rung 12 with the evidence-ring pair; rung 18: the box of rung 14 with the SnapHello AuxKC)" if len(forms) > 1 else ""}: --m1-run --panel {form[0]} '
                                                   f'--cpu-start ack --let-panic --boot-arg {form[1]} --time-box-s {boxes}, and no other form carries a record text that is true of a profile guest (docs/SP11-M1-GUEST-PROFILES.md section 5)')
 
 

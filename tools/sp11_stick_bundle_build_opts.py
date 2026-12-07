@@ -62,6 +62,9 @@ def build_opts(p, kind, template=False):
         p.add_argument('--sptm-hvc-calls', choices=(0, 1), type=int, required=True, help='D9: the SPTM HVC kernel patch')
         p.add_argument('--isc-image', default=None, help='EXPERIMENTAL, rung 10 only (docs/SP11-STICK-ROOT.md section 11; needs the options of rung 9): the three-role ISC image '
                                                           '(tools/make-isc-fixture.py --build-three-role), which makes the RAM disk a GPT medium of the root and the ISC')
+        p.add_argument('--auxkc', default=None, help='EXPERIMENTAL, rung 18 only (docs/SP11-HELLO-KEXT.md; needs the options of rung 12\'s form): the kmutil AuxKC of the SnapHello kext, pinned by build/build-auxkc.py (its <kc>.json beside it); '
+                                                     'the loader hands it to the guest kernel')
+        p.add_argument('--auxkc-sha256', default=None, help='with --auxkc: the SHA-256 of the collection, so that the command line names what the record approves')
         p.add_argument('--seed', default=rec.DEFAULT_SEED, help='label of the guest\'s boot random seed (SNAP_SEED): the same label, the same bytes')
     if not template:
         for flag, kw in (('--out', dict(required=True)), ('--force', dict(action='store_true')), ('--allow-under', dict(action='append', default=[])),

@@ -126,7 +126,7 @@ class Options(unittest.TestCase):
     def test_the_acknowledging_monitor_has_two_records_and_every_other_combination_is_a_named_refusal(self):
         self.assertEqual((ch.RUNG5_FORM, m1.RUNG5_FORM, m1.RUNG5_BOX_MAX_S, m1.DECIDED_BOX_S), (('console', F, 60), ('console', F, 60), 60, 5))
         self.assertEqual((m1.BOOT_ARG_CPU_START, m1.CPU_STARTS), ({P: 'stop', F: 'ack', W90: 'ack', 'cpu_boot_timeout_secs=360': 'ack'}, ('stop', 'ack')))
-        self.assertEqual((REAL_FORMS, ch.ACK_FORMS, m1.ACK_FORMS), ((('console', F, 60), ('console', W90, 120), ('console', F, 120), ('console', F, 120, ch.RUNG8_PROFILE), ch.RUNG9_FORM, ch.RUNG11_FORM, ch.RUNG12_FORM, ch.RUNG13_FORM, ch.RUNG14_FORM, ch.RUNG17_FORM),) * 3,
+        self.assertEqual((REAL_FORMS, ch.ACK_FORMS, m1.ACK_FORMS), ((('console', F, 60), ('console', W90, 120), ('console', F, 120), ('console', F, 120, ch.RUNG8_PROFILE), ch.RUNG9_FORM, ch.RUNG11_FORM, ch.RUNG12_FORM, ch.RUNG13_FORM, ch.RUNG14_FORM, ch.RUNG17_FORM, ch.RUNG18_FORM),) * 3,
                          'the closed list: exactly these nine forms (rung 8 is rung 7\'s box and word with a profile of its own, rung 9 the root form of K17, rung 11 the root form with the SEP profile, rung 12 that with the xART service, rung 13 that with the box of 90 s, rung 14 that with the box of 110 s)')
         for word, box in ((F, 60), (W90, 120)):
             m1.check_options(7, False, box, 'console', 0, word, True, 'ack')
@@ -285,6 +285,7 @@ class Reader(unittest.TestCase):
                                                                           'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm+isc',
                                                                           'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm-sep+isc',
                                                                           'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm-sep-xars+isc',
+                                                                          'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm-sep-xars+isc+auxkc',
                                                                           'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm-sep-xars+isc+box110',
                                                                           'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm-sep-xars+isc+box90',
                                                                           'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm-sep-xars+isc+ring',

@@ -22,9 +22,9 @@ WAITS = dict(
                       registry_entries=[dict(class_name='SnapHello', name='SnapHello',
                                              vtable='0xfffffe000e35c010', registered=True)],
                       kernel_messages=['KextLog: Adding kexts from in-memory AuxKC',
-                                       'SnapHello: AuxKC kext started']),
+                                       'SNAPHELLO: start OK 0123abcd']),
     kernel_messages=dict(text='boot\nKextLog: Adding kexts from in-memory AuxKC\n'
-                              'SnapHello: AuxKC kext started\nlater\n'))
+                              'SNAPHELLO: start OK 0123abcd\nlater\n'))
 
 
 class Verdict(unittest.TestCase):

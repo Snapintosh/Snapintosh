@@ -363,8 +363,8 @@ class Anchors(unittest.TestCase):
         self.assertIn(key, m1g.PANEL)
         self.assertEqual([pn._rung(panel), pn._rung({k: v for k, v in panel.items() if k != 'profile'}), pn._rung({**panel, 'profile': M8.Q}), pn._rung({**panel, 'boot_arg': M7.W90, 'profile': None})],
                          [r8, r5, r7, r6])
-        self.assertEqual((r8.NUMBER, pn.ACK), (8, (r5, r6, r7, r8, pn.ACK[4], pn.ACK[5], pn.ACK[6], pn.ACK[7], pn.ACK[8], pn.ACK[9], pn.ACK[10])))
-        self.assertEqual((pn.ACK[4].NUMBER, pn.ACK[5].NUMBER, pn.ACK[6].NUMBER, pn.ACK[7].NUMBER, pn.ACK[8].NUMBER, pn.ACK[9].NUMBER, pn.ACK[10].NUMBER), (9, 10, 11, 12, 13, 14, 17), 'rungs 9 (K17), 10 (K18), 11 (K19), 12 (K20), 13 (K21), 14 (K22) and 17 (K25) are the fifth to eleventh of the acknowledging monitor\'s records')
+        self.assertEqual((r8.NUMBER, pn.ACK), (8, (r5, r6, r7, r8, pn.ACK[4], pn.ACK[5], pn.ACK[6], pn.ACK[7], pn.ACK[8], pn.ACK[9], pn.ACK[10], pn.ACK[11])))
+        self.assertEqual((pn.ACK[4].NUMBER, pn.ACK[5].NUMBER, pn.ACK[6].NUMBER, pn.ACK[7].NUMBER, pn.ACK[8].NUMBER, pn.ACK[9].NUMBER, pn.ACK[10].NUMBER, pn.ACK[11].NUMBER), (9, 10, 11, 12, 13, 14, 17, 18), 'rungs 9 (K17), 10 (K18), 11 (K19), 12 (K20), 13 (K21), 14 (K22), 17 (K25) and 18 (K26) are the fifth to twelfth of the acknowledging monitor\'s records')
         self.assertIn('counts as a result of rung 8.', flat(STATE['r8']))
         new = {'stand', 'why', 'decides', 'hazard', 'rung', 'step4', 'idle', 'console', 'ran', 'restart', 'restart_c', 'stand_head', 'stop_seen', 'wd_exit', 'wd_box'}
         self.assertTrue(new <= set(m1g.PANEL[key]))
@@ -374,7 +374,7 @@ class Anchors(unittest.TestCase):
         self.assertEqual({k: v for k, v in seen.items() if k != 'WATCHDOG'}, {k: v for k, v in seen7.items() if k != 'WATCHDOG'}, 'the stop words are rung 7\'s but for the count of the watchdog')
         self.assertNotEqual(seen['WATCHDOG'], seen7['WATCHDOG'])
         self.assertEqual(sorted(k for k in m1g.PANEL if 'let_panic' in k), sorted([f'console+{M8.F}+let_panic', f'console+{M7.W90}+let_panic', 'console+cpus=1+let_panic',
-                                                                                      f'console+{M8.F}+let_panic+{M8.Q}', key, 'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm', 'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm+isc', 'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm-sep+isc', 'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm-sep-xars+isc', 'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm-sep-xars+isc+box90', 'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm-sep-xars+isc+box110', 'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm-sep-xars+isc+ring']))
+                                                                                      f'console+{M8.F}+let_panic+{M8.Q}', key, 'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm', 'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm+isc', 'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm-sep+isc', 'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm-sep-xars+isc', 'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm-sep-xars+isc+box90', 'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm-sep-xars+isc+box110', 'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm-sep-xars+isc+ring', 'console+cpu_boot_timeout_secs=360+let_panic+j700ap-26A428-m1-quiet-rtc-acm-sep-xars+isc+auxkc']))
 
     def test_the_profile_paragraphs_are_checked_on_the_finished_record_and_a_seeded_false_sentence_is_found(self):
         text, panel = STATE['r8'], STATE['r8-panel']

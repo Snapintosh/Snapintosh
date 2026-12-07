@@ -144,6 +144,16 @@ def bind_xars(profile):
     return replace(profile, sep_asc=bound)
 
 
+def bind_auxkc(profile):
+    """`profile` with the one flag that makes the loader take a kmutil AuxKC (probes/auxkc.py, `--auxkc`): `aux_collection_linked`, which reserves 16 MiB after the monitor data for the collection, hands its
+    three addresses to the kernel in the boot handoff and moves the payload area (the SEP preload, the RAM disk) up by that reservation. Nothing else of the profile changes: no device-tree node, no device model
+    and no root set. It is NOT a menu name: the stick builder applies it in memory to the profile it was given, only for the record of rung 18 (tools/sp11_stick_bundle_auxkc.py), so that the closed menu and
+    the profiles that gp.PROFILES registers stay what they were. RuntimeError for a profile that already takes one."""
+    if profile.aux_collection_linked:
+        raise RuntimeError(f'{profile.name} already takes a linked AuxKC')
+    return replace(profile, aux_collection_linked=True)
+
+
 def sep_of(profile, base=BASE):
     """True when `profile` carries the virtual SEP, that is, when its SEP fields are not the base board's. Whether they are exactly bind_sep's is sets_of's check."""
     return (profile.sep_asc, profile.sep_preload, profile.firmware) != (base.sep_asc, base.sep_preload, base.firmware)

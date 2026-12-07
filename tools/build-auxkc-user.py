@@ -108,7 +108,7 @@ def main():
             '-V', 'release', '-B', str(boot), '-A', str(output), '-r', str(stage)]
         for identifier in identifiers:
             command += ['-b', identifier]
-        command += ['-M', '--kdk', str(kdk)]
+        command += ['-M', '--kdk', str(kdk), '--build', '26A428']      # kmutil looks a KDK up by the host's own build unless told which one the kernelcache is
         run('kmutil', command)
         run('bundles', [sys.executable, '-B', str(verifier), str(output), *map(str, bundles)])
         assert b'Validating extension failed' not in output.read_bytes()

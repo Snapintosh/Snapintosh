@@ -125,11 +125,11 @@ def universe17():
 
 class Form(unittest.TestCase):
     def test_the_closed_list_is_ten_forms_and_rung_17s_is_rung_12s_with_the_tag_of_the_pair(self):
-        self.assertEqual(ch.ACK_FORMS, (ch.RUNG5_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM, ch.RUNG12_FORM, ch.RUNG13_FORM, ch.RUNG14_FORM, ch.RUNG17_FORM))
+        self.assertEqual(ch.ACK_FORMS, (ch.RUNG5_FORM, ch.RUNG6_FORM, ch.RUNG7_FORM, ch.RUNG8_FORM, ch.RUNG9_FORM, ch.RUNG11_FORM, ch.RUNG12_FORM, ch.RUNG13_FORM, ch.RUNG14_FORM, ch.RUNG17_FORM, ch.RUNG18_FORM))
         self.assertEqual((ch.RUNG17_FORM, ch.RUNG17_BOX_S, ch.RUNG17_TAG), ((*ch.RUNG12_FORM, 'evidence-ring'), 300, 'evidence-ring'))
         self.assertEqual(ch.RUNG17_FORM[:4], ch.RUNG12_FORM, 'the options are rung 12\'s: the pair, not the options, tells the two records apart')
         self.assertEqual(ch.FORM_PROFILE[ch.RUNG17_FORM], XARS)
-        self.assertEqual(len({form for form in ch.ACK_FORMS}), 10)
+        self.assertEqual(len({form for form in ch.ACK_FORMS}), 11)
         self.assertEqual(ch.LET_PANIC_FORMS_TEXT.count('--guest-profile'), 7, 'a repeated form text is said once')
         self.assertEqual(ch.LET_PANIC_FORMS_TEXT.count('--time-box-s 300 --guest-profile ' + XARS), 1)
         self.assertEqual((gpb.FORM_PROFILES, gpb.RUNG_OF[XARS], gpb.mark_of(XARS)), ((gpb.QUIET, gpb.RTC, gpb.ROOT, SEP, XARS), 12, 'Z-'), 'no new profile and no new mark')

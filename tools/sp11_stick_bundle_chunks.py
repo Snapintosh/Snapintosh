@@ -65,12 +65,17 @@ RUNG14_FORM = (*RUNG12_FORM[:2], RUNG14_BOX_S, RUNG12_PROFILE)
 # digest in tools/sp11_stick_bundle_m1.py (RING_MONITOR_SHA256) and held to this form by tools/sp11_stick_bundle_rung17.py.
 RUNG17_BOX_S, RUNG17_TAG = RUNG12_FORM[2], 'evidence-ring'
 RUNG17_FORM = (*RUNG12_FORM, RUNG17_TAG)
+# Rung 18 (docs/SP11-HELLO-KEXT.md) is rung 14's form (the box 110 s, rung 12's profile, the default monitor pair) with a kmutil-linked AuxKC holding the SnapHello kext handed to the guest kernel: the loader reserves
+# 16 MiB for it (probes/xnuboot.py, aux_collection_linked) and the guest's data change by the collection's chunks and the words that name it. The options are rung 14's, so the form carries a fifth element, the
+# tag of the AuxKC, and the record is told from rung 14's by its label and held to --auxkc by tools/sp11_stick_bundle_auxkc.py.
+RUNG18_BOX_S, RUNG18_TAG = RUNG14_BOX_S, 'auxkc'
+RUNG18_FORM = (*RUNG14_FORM, RUNG18_TAG)
 ROOT_PROFILES = (RUNG9_PROFILE, RUNG11_PROFILE, RUNG12_PROFILE)     # the profiles of the root-mount forms: a RAM-disk root, the credential manager's software mode and the root-carry pair
 RUNG9_RAM_MIB = 6144            # the guest's RAM of the form: the proposal of docs/SP11-STICK-ROOT.md, which leaves 4,131 MiB of it free after the 1.86 GiB RAM disk
-ACK_FORMS = (RUNG5_FORM, RUNG6_FORM, RUNG7_FORM, RUNG8_FORM, RUNG9_FORM, RUNG11_FORM, RUNG12_FORM, RUNG13_FORM, RUNG14_FORM, RUNG17_FORM)
+ACK_FORMS = (RUNG5_FORM, RUNG6_FORM, RUNG7_FORM, RUNG8_FORM, RUNG9_FORM, RUNG11_FORM, RUNG12_FORM, RUNG13_FORM, RUNG14_FORM, RUNG17_FORM, RUNG18_FORM)
 FORM_PROFILE = {RUNG7_FORM: RUNG7_PROFILE, RUNG8_FORM: RUNG8_PROFILE, RUNG9_FORM: RUNG9_PROFILE, RUNG11_FORM: RUNG11_PROFILE, RUNG12_FORM: RUNG12_PROFILE, RUNG13_FORM: RUNG12_PROFILE, RUNG14_FORM: RUNG12_PROFILE,
-                RUNG17_FORM: RUNG12_PROFILE}   # the guest profile of each form that carries one; every other form has the base board's
-# Rung 17's text would repeat rung 12's (the same panel, word, box and profile: the pair, not the options, tells them apart), so a repeated form text is said once.
+                RUNG17_FORM: RUNG12_PROFILE, RUNG18_FORM: RUNG12_PROFILE}   # the guest profile of each form that carries one; every other form has the base board's
+# Rung 17's and rung 18's texts would repeat an earlier form's (the same panel, word, box and profile: the pair, or the AuxKC, not the options, tells them apart), so a repeated form text is said once.
 LET_PANIC_FORMS_TEXT = (f'--panel {LET_PANIC_FORM[0]} --boot-arg {LET_PANIC_FORM[1]} --time-box-s {LET_PANIC_FORM[2]} (the plain monitor) or, with --cpu-start ack, '
                         + ' or '.join(dict.fromkeys(f'--panel {form[0]} --boot-arg {form[1]} --time-box-s {form[2]}' + (f' --guest-profile {FORM_PROFILE[form]}' if form in FORM_PROFILE else '')
                                                     for form in ACK_FORMS)))
@@ -353,6 +358,10 @@ def real_built(a, xb, place, facts):
     if not Path(a.kernelcache).is_file():
         raise Refused('KERNELCACHE_MISSING', 'the kernelcache is Apple material: it is read from a local path and never committed')
     xb.configure_guest(getattr(a, 'guest_profile', GUEST_PROFILE_DEFAULT))
+    auxkc = getattr(a, 'auxkc', None)
+    if auxkc:       # rung 18: the profile as given, with the flag that makes the loader take a kmutil AuxKC (the closed menu has no name for it)
+        import guestprofile_m1 as menu
+        xb.GUEST_PROFILE = menu.bind_auxkc(xb.GUEST_PROFILE)
     xb.configure_txm_arena()
     xb.configure_adreno_va_wide()
     xb.HOST_TIMEBASE_HZ = facts['cntfrq_hz']
@@ -368,7 +377,7 @@ def real_built(a, xb, place, facts):
         if a.panel == 'console':        # the panel as the kernel's console, as probes/run.py makes it for the A16's native panel console: serial bit 0 clear, text mode kept
             xb.BOOT_CMDLINE = loader_cmdline.replace('serial=3', 'serial=2') + (f' {boot_arg}' if boot_arg is not None else '')      # the builder read-back (read_panel) holds the word to its list
         with contextlib.redirect_stdout(io.StringIO()):     # the loader narrates its layout on stdout: not for the record the operator approves
-            built = xb.build(str(a.kernelcache), **(getattr(a, 'root_inputs', None) or {}))      # the root carry's ramdisk, root_hash and ramdisk_mode (tools/sp11_stick_bundle_root.py); nothing for every other build
+            built = xb.build(str(a.kernelcache), **({'auxkc': str(auxkc)} if auxkc else {}), **(getattr(a, 'root_inputs', None) or {}))      # the root carry's ramdisk, root_hash and ramdisk_mode (tools/sp11_stick_bundle_root.py); nothing for every other build
     except (OSError, ValueError, SystemExit) as error:
         raise Refused('BUILT_SHAPE', f'probes/xnuboot.py build() refused: {error}') from None
     finally:

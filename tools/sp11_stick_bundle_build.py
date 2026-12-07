@@ -47,6 +47,7 @@ import sp11_stick_bundle_profile as gpb  # noqa: E402
 import sp11_stick_bundle_rung7 as r7b  # noqa: E402
 import sp11_stick_bundle_root as root  # noqa: E402
 import sp11_stick_bundle_rootbundle as rb  # noqa: E402
+import sp11_stick_bundle_auxkc as ax  # noqa: E402
 from sp11_stick_bundle_build_opts import build_opts  # noqa: E402,F401  (the options moved there: this file's own size; tests and run() read them from here)
 
 Refused = ch.Refused
@@ -545,6 +546,8 @@ def prepare(a, kind, before_filler=None):
     if m1_facts:
         m1.check_pair_box(a.time_box_s, m1_facts['image']['sha256'])      # the report does not carry the pair's box cap
         m1.check_pair_form(cpu_start, boot_arg, m1_facts['image']['sha256'], m1_facts['reporter']['sha256'], profile, a.time_box_s, facts['build_label'])
+    ax.check_args(a, profile, facts['build_label'], a.time_box_s)        # rung 18: --auxkc, its digest and the label go together
+    a.auxkc_info = ax.read(a)
     declared = declared_ranges(a.declared)
     early = pack_pin(pin_fields(facts, place, stores, DUMMY, DUMMY, dict(guest_file_size=1024, guest_chunk_count=1, guest_file_sha256=DUMMY,
                                                                        guest_index_sha256=DUMMY)), check=False)
@@ -581,7 +584,7 @@ def prepare(a, kind, before_filler=None):
                             a.time_box_s, sha(monitor), sha(reporter))   # what the guest is given of the panel, from its bytes
     head, table = sb.unpack_guest(guest)
     if profile != gpb.DEFAULT:      # rung 7: the guest is compared with rung 6's and the comparison is what the record says it differs in
-        panel = r7b.with_guest(panel, profile, facts, chunks, table, guest, nodes, rb.isc_of(a))
+        panel = r7b.with_guest(dict(panel, auxkc=a.auxkc_info) if a.auxkc_info else panel, profile, facts, chunks, table, guest, nodes, rb.isc_of(a))
     record = rec.record_text(dict(place=place, stores=stores, time_box_s=a.time_box_s, label=facts['build_label'], monitor=(len(monitor), sha(monitor)),
                                   reporter=(len(reporter), sha(reporter)), note=note, gic_stop=gic_stop, gic_quarantine=gic_quarantine, m1=m1_facts,
                                   guest=dict(size=len(guest), sha256=sha(guest), chunks=len(table), index=head['index_sha256'].hex()),
