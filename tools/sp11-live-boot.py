@@ -215,6 +215,8 @@ def main() -> int:
     ap.add_argument('--monitor', default=str(ROOT / 'build/sp11-adreno-mon/xnuboot.bin'))
     ap.add_argument('--trampoline', default=str(ROOT / 'build/sp11-live-call/sp11-live-call.bin'))
     ap.add_argument('--isc', default='/Users/saeed/Dev/wt-hk/build/r14/isc-three-role.apfs', help='ISC APFS image (xART/Preboot)')
+    ap.add_argument('--metal-oled', action='store_true', help='enable Metal-on-OLED mode: CSR_ALLOW_UNRESTRICTED_FS, augmented trustcache, sp11-metal-isc.apfs, -s auto-script')
+    ap.add_argument('--trust-additions', default='', help='JSON list of trustcache additions (cdhash/category/flags)')
     ap.add_argument('--watchdog', type=int, default=90, help='guest time box in seconds')
     ap.add_argument('--extra-boot-args', default='', help='extra words appended to boot-args')
     ap.add_argument('--no-gpu', action='store_true', help='skip sp11gpu.py up (for non-Adreno profiles)')
@@ -262,10 +264,13 @@ def main() -> int:
             adreno_spec = xb.GUEST_PROFILE.adreno
             sets = tuple(gm1.XARS_MENU['j700ap-26A428-m1-quiet-rtc-acm-sep-xars']) + ('dcpext', 'dcp')
             m1_base = gm1.compose('j700ap-26A428-m1-quiet-rtc-acm-sep-xars-nodcp', sets, rtc=True, acm=True, sep=True, xars=True)
+            import guestprofile as gp
             xb.GUEST_PROFILE = replace(
                 gm1.bind_auxkc(m1_base),
                 name=args.profile,
                 adreno=adreno_spec,
+                sip_lp_sip0=(1 << 1) if args.metal_oled else m1_base.sip_lp_sip0,
+                trust_cache=gp.AugmentedTrustCacheSpec(m1_base.trust_cache) if args.metal_oled else m1_base.trust_cache,
             )
         else:
             xb.configure_guest(args.profile)
@@ -279,9 +284,17 @@ def main() -> int:
             xb.ADRENO_RECORD = adopt_rec
 
         old_cmd = xb.BOOT_CMDLINE
-        xb.BOOT_CMDLINE = old_cmd.replace('serial=3', 'serial=2')
+        # serial=3 enables BOTH dockchannel-uart (required for -s RX auto-script!) and framebuffer console
+        xb.BOOT_CMDLINE = old_cmd if args.metal_oled else old_cmd.replace('serial=3', 'serial=2')
+        if args.metal_oled:
+            xb.BOOT_CMDLINE += ' -s'
         if args.extra_boot_args:
             xb.BOOT_CMDLINE += ' ' + args.extra_boot_args.strip()
+        isc_path = str(ROOT / 'build/sp11-metal-isc.apfs') if args.metal_oled else args.isc
+        ta_path = args.trust_additions or (
+            '/Users/saeed/Dev/wt-sp11-sam-metal/build/sp11-metal-oled-probe/trust-additions.json' if args.metal_oled else ''
+        )
+        trust_add = ta_path if ta_path else None
         os.environ['SNAP_NATIVE_CALLS'] = '1'
         os.environ['SNAP_SPTM_HVC_CALLS'] = '0'
         os.environ['SNAP_SEED'] = 'sp11-live-boot43'
@@ -292,7 +305,8 @@ def main() -> int:
                 ramdisk=str(ROOT / 'downloads/extracted/j700ap/basesystem-26A428.apfs'),
                 root_hash=str(ROOT / 'downloads/extracted/j700ap/basesystem-26A428.root-hash'),
                 ramdisk_mode='iokit',
-                isc_image=args.isc if args.isc and Path(args.isc).is_file() else None,
+                isc_image=isc_path if isc_path and Path(isc_path).is_file() else None,
+                trust_additions=trust_add,
             )
         finally:
             xb.BOOT_CMDLINE = old_cmd

@@ -72,6 +72,40 @@ static int mmio_dispatch(struct context *c, uint64_t *frame, uint64_t *elr,
         for (n = 0; n < tx_len; n++) {
             console_put(c, tx[n]);
             c->uart_tx++;
+#if SNAP_DOCKCHANNEL_RX_SCRIPT
+            {
+                /* Opt-in single-user shell auto-runner (zero .bss: state in console_link.rx):
+                 * detect "sh-3.2# " once on TX, mount iSCPreboot, spawn background watcher that
+                 * waits for launchd's restore-datapartition (/etc/rc.cdrom), stages A7XX
+                 * AdrenoMetal.bundle into /Library/GPUBundles/, launches sp11-metal-oled-probe
+                 * --present, and exits -s so launchd starts kernelmanagerd + AdrenoX2 + AdrenoDisplay. */
+                static const char prompt[] = "sh-3.2# ";
+                static const char cmd[] =
+                    "/sbin/mount -P 1; ("
+                    "while [ ! -f /etc/rc.cdrom ]; do sleep 1; done; "
+                    "mkdir -p /Library/GPUBundles /Library/Snapintosh; "
+                    "cp -R /System/Volumes/iSCPreboot/snapintosh/AdrenoMetal.bundle /Library/GPUBundles/; "
+                    "cp /System/Volumes/iSCPreboot/snapintosh/sp11-metal-oled-probe /Library/Snapintosh/; "
+                    "chmod +x /Library/Snapintosh/sp11-metal-oled-probe; "
+                    "/Library/Snapintosh/sp11-metal-oled-probe --present --wait 120 --hold 60 >/dev/console 2>&1"
+                    ") </dev/null >/dev/console 2>&1 &\nexit\n";
+                struct dc_rx *srx = &c->console_link.rx;
+                if (!srx->pushed) {
+                    uint64_t m = srx->refused;
+                    if (tx[n] == (uint8_t)prompt[m]) {
+                        if (++m == sizeof(prompt) - 1) {
+                            srx->refused = 0;
+                            for (unsigned k = 0; k < sizeof(cmd) - 1; k++)
+                                dc_rx_push(srx, (uint8_t)cmd[k]);
+                        } else {
+                            srx->refused = m;
+                        }
+                    } else {
+                        srx->refused = (tx[n] == (uint8_t)prompt[0]) ? 1 : 0;
+                    }
+                }
+            }
+#endif
         }
         c->mmio_writes++;
     } else {
@@ -80,7 +114,11 @@ static int mmio_dispatch(struct context *c, uint64_t *frame, uint64_t *elr,
          * runs under the service lock, as console_link_drain does, so it
          * must stay off any lock-free fast path while the ring exists. */
         uint64_t value = 0;
+#if SNAP_DOCKCHANNEL_RX_SCRIPT
+        struct dc_rx *rx = &c->console_link.rx;
+#else
         struct dc_rx *rx = (p->early_stop.flags & EARLY_STOP_F_CONSOLE) ? &c->console_link.rx : 0;
+#endif
         if (dc_read_rx(&c->uart, rx, window, off, &value) != DC_OK)
             return mmio_stop(c, *elr, MMIO_STOP_OFFSET, w, off, esr, ipa);
         if (a.reg != 31)
