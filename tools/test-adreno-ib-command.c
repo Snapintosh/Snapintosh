@@ -44,6 +44,7 @@
 #include "test-adreno-fill-command.c"
 #include "adreno-ib-command.h"
 #if SNAP_ADRENO_A7XX
+#include "adreno-a7xx-regs.h"
 #include "adreno-a7xx-protect-tables.h"
 #else
 #include "adreno-ib-tables.h"
@@ -546,8 +547,8 @@ static uint8_t ib_command_bytes[0x10000];
 static void test_ib_tables(void)
 {
 #if SNAP_ADRENO_A7XX
-    CHECK(ib_tables.allowed_offsets == 930u);
-    CHECK(ib_tables.address_rows == 23);
+    CHECK(ib_tables.allowed_offsets == A7XX_REGS_KNOWN_OFFSETS);
+    CHECK(ib_tables.address_rows == A7XX_REGS_ADDRESS_COUNT);
     unsigned allowed = 0;
     for (uint32_t o = 0; o < ADRENO_IB_REG_LIMIT; o++) allowed += (unsigned)((ib_tables.allowed[o / 64] >> (o % 64)) & 1);
     CHECK(allowed == ib_tables.allowed_offsets);
@@ -560,9 +561,15 @@ static void test_ib_tables(void)
             CHECK(!((ib_tables.allowed[o / 64] >> (o % 64)) & 1));
     }
     /* A7XX GRAS_LRZ_BUFFER_BASE sits at 0x8103..0x8104 (waddress); 0x8105 is GRAS_LRZ_BUFFER_PITCH (non-address). */
-    CHECK((ib_tables.address[0x8103u / 64] >> (0x8103u % 64)) & 1);
-    CHECK((ib_tables.address[0x8104u / 64] >> (0x8104u % 64)) & 1);
-    CHECK(!((ib_tables.address[0x8105u / 64] >> (0x8105u % 64)) & 1));
+    CHECK((ib_tables.address[A7XX_REG_GRAS_LRZ_BUFFER_BASE / 64] >> (A7XX_REG_GRAS_LRZ_BUFFER_BASE % 64)) & 1);
+    CHECK((ib_tables.address[(A7XX_REG_GRAS_LRZ_BUFFER_BASE + 1) / 64] >> ((A7XX_REG_GRAS_LRZ_BUFFER_BASE + 1) % 64)) & 1);
+    CHECK(!((ib_tables.address[A7XX_REG_GRAS_LRZ_BUFFER_PITCH / 64] >> (A7XX_REG_GRAS_LRZ_BUFFER_PITCH % 64)) & 1));
+    /* A7XX-only registers are allowed; A8XX-only registers are absent from the A7XX allowlist. */
+    CHECK((ib_tables.allowed[A7XX_REG_GRAS_CL_CNTL / 64] >> (A7XX_REG_GRAS_CL_CNTL % 64)) & 1);
+    CHECK((ib_tables.allowed[A7XX_REG_UCHE_CACHE_WAYS / 64] >> (A7XX_REG_UCHE_CACHE_WAYS % 64)) & 1);
+    CHECK(!((ib_tables.allowed[A8XX_REG_GRAS_RAST_CNTL / 64] >> (A8XX_REG_GRAS_RAST_CNTL % 64)) & 1));
+    CHECK(!((ib_tables.allowed[A8XX_REG_RB_PS_CNTL / 64] >> (A8XX_REG_RB_PS_CNTL % 64)) & 1));
+    CHECK(!((ib_tables.allowed[A8XX_REG_PC_VS_INPUT_CNTL / 64] >> (A8XX_REG_PC_VS_INPUT_CNTL % 64)) & 1));
 #else
     CHECK(ib_tables.allowed_offsets == ADRENO_IB_KNOWN_OFFSETS - ADRENO_IB_KNOWN_PROTECTED);
     CHECK(ib_tables.address_rows == 23); /* exact draw baseline18 plus five explicit CS address registers */
@@ -1164,6 +1171,146 @@ static void test_ib_firewall_memcpy_and_a7xx(void)
         CHECK(ib_standard_list(&ib_list, ib_entries) == 0);
         CHECK(ib_command(&ib_list, ib_command_bytes, n) == ADRENO_IB_E_PACKET);
         CHECK(ib_ring_calls == 0);
+        CHECK(adreno_resource_list_release(&ib_list, &ibfx_ops) == 0);
+    }
+    /* A8XX-only registers must fail closed under SNAP_ADRENO_A7XX via both PKT4 and CRB. */
+    static const uint32_t a8xx_only[] = {
+        A8XX_REG_GRAS_RAST_CNTL,
+        A8XX_REG_GRAS_BIN_FOVEAT_XY_FDM_OFFSET,
+        A8XX_REG_RB_PS_CNTL,
+        A8XX_REG_RB_LB_PARAM_LIMIT,
+        A8XX_REG_PC_VS_INPUT_CNTL,
+        A8XX_REG_SP_MRT_BLEND_CNTL_REG,
+        A8XX_REG_SP_ALPHA_TEST_CNTL,
+        A8XX_REG_SP_UNKNOWN_AB23,
+        A8XX_REG_TPL1_BIN_SIZE,
+    };
+    for (unsigned i = 0; i < sizeof a8xx_only / sizeof a8xx_only[0]; i++) {
+        for (int pkt4 = 0; pkt4 < 2; pkt4++) {
+            ib_setup();
+            ib_standard_fixtures();
+            struct ib_pkg k;
+            memset(&k, 0, sizeof k);
+            if (pkt4) {
+                pk_word(&k, a7xx_pkt4_hdr(a8xx_only[i], 1));
+                pk_word(&k, 0);
+            } else {
+                pk_pkt7(&k, A7XX_E_CP_CONTEXT_REG_BUNCH, 2);
+                pk_word(&k, a8xx_only[i]);
+                pk_word(&k, 0);
+            }
+            size_t n = pk_serialize(&k, ib_command_bytes);
+            CHECK(ib_standard_list(&ib_list, ib_entries) == 0);
+            CHECK(ib_command(&ib_list, ib_command_bytes, n) == ADRENO_IB_E_REGISTER);
+            CHECK(ib_ring_calls == 0);
+            CHECK(adreno_resource_list_release(&ib_list, &ibfx_ops) == 0);
+        }
+    }
+    /* A6XX_TEX_MEMOBJ T# relocation at +16/+20 passes; unrelocated base fails ADDRESS; A8XX +0/+4 fails RELOC. */
+    for (int mode = 0; mode < 3; mode++) {
+        ib_setup();
+        ib_standard_fixtures();
+        struct ib_pkg k;
+        memset(&k, 0, sizeof k);
+        pk_pkt7(&k, A7XX_E_CP_LOAD_STATE6_FRAG, 3);
+        pk_word(&k, A7XX_PKT_CP_LOAD_STATE6_0__STATE_TYPE(A7XX_E_ST6_CONSTANTS) |
+                    A7XX_PKT_CP_LOAD_STATE6_0__STATE_SRC(A7XX_E_SS6_INDIRECT) |
+                    A7XX_PKT_CP_LOAD_STATE6_0__STATE_BLOCK(A7XX_E_SB6_FS_TEX) |
+                    A7XX_PKT_CP_LOAD_STATE6_0__NUM_UNIT(1));
+        pk_word(&k, 0); pk_word(&k, 0);
+        const uint32_t data_off = pk_data_at(&k);
+        k.data_bytes = 64;
+        uint32_t td[16] = {0};
+        td[0] = A7XX_DESC_A6XX_TEX_MEMOBJ_0__FMT(A7XX_E_FMT6_8_8_8_8_UNORM) |
+                A7XX_DESC_A6XX_TEX_MEMOBJ_0__SWAP(A7XX_E_WXYZ);
+        td[1] = A7XX_DESC_A6XX_TEX_MEMOBJ_1__WIDTH(16) | A7XX_DESC_A6XX_TEX_MEMOBJ_1__HEIGHT(16);
+        td[2] = A7XX_DESC_A6XX_TEX_MEMOBJ_2__PITCH(64) | A7XX_DESC_A6XX_TEX_MEMOBJ_2__TYPE(A7XX_E_A6XX_TEX_2D);
+        td[3] = A7XX_DESC_A6XX_TEX_MEMOBJ_3__ARRAY_PITCH(4096);
+        td[4] = (mode == 1) ? 0x40100000u : 0u;   /* mode 1: unrelocated base */
+        td[5] = A7XX_DESC_A6XX_TEX_MEMOBJ_5__DEPTH(1);
+        if (mode == 2) td[0] = 0;                 /* mode 2: A8XX-style reloc at +0/+4 */
+        memcpy(k.data, td, sizeof td);
+        pk_reloc(&k, 2, 3, ADRENO_IB_RELOC_PACKAGE, ADRENO_IB_ACCESS_READ, 6, 32, 0, data_off, 64);
+        if (mode == 0) {
+            k.relocs[k.nrelocs++] = (struct adreno_ib_reloc){
+                data_off + 16, data_off + 20, ADRENO_IB_RELOC_RESOURCE, ADRENO_IB_ACCESS_READ,
+                ADRENO_IB_ALIGN_LOG2_TEXTURE, ADRENO_IB_HI_BITS_DESC, RO_ID, 0, 1024};
+        } else if (mode == 2) {
+            k.relocs[k.nrelocs++] = (struct adreno_ib_reloc){
+                data_off + 0, data_off + 4, ADRENO_IB_RELOC_RESOURCE, ADRENO_IB_ACCESS_READ,
+                ADRENO_IB_ALIGN_LOG2_TEXTURE, ADRENO_IB_HI_BITS_DESC, RO_ID, 0, 1024};
+        }
+        size_t n = pk_serialize(&k, ib_command_bytes);
+        CHECK(ib_standard_list(&ib_list, ib_entries) == 0);
+        int expect = mode == 0 ? 0 : mode == 1 ? ADRENO_IB_E_ADDRESS : ADRENO_IB_E_RELOC;
+        CHECK(ib_command(&ib_list, ib_command_bytes, n) == expect);
+        if (mode == 0) {
+            uint32_t lo, hi;
+            memcpy(&lo, ib_arena + ADRENO_IB_PACKAGE_AT + data_off + 16, 4);
+            memcpy(&hi, ib_arena + ADRENO_IB_PACKAGE_AT + data_off + 20, 4);
+            CHECK(lo == (uint32_t)RO_VA && hi == A7XX_DESC_A6XX_TEX_MEMOBJ_5__DEPTH(1));
+        }
+        CHECK(adreno_resource_list_release(&ib_list, &ibfx_ops) == 0);
+    }
+    /* A6XX_TEX_MEMOBJ CS UAV storage descriptor at +16/+20: WRITE passes, READ-only fails ADDRESS, OOB fails BOUNDS. */
+    for (int mode = 0; mode < 3; mode++) {
+        ib_setup();
+        ib_standard_fixtures();
+        struct ib_pkg k;
+        memset(&k, 0, sizeof k);
+        pk_pkt7(&k, A7XX_E_CP_LOAD_STATE6_FRAG, 3);
+        pk_word(&k, A7XX_PKT_CP_LOAD_STATE6_0__STATE_TYPE(A7XX_E_ST6_UAV) |
+                    A7XX_PKT_CP_LOAD_STATE6_0__STATE_SRC(A7XX_E_SS6_INDIRECT) |
+                    A7XX_PKT_CP_LOAD_STATE6_0__STATE_BLOCK(A7XX_E_SB6_CS_SHADER) |
+                    A7XX_PKT_CP_LOAD_STATE6_0__NUM_UNIT(1));
+        pk_word(&k, 0); pk_word(&k, 0);
+        const uint32_t data_off = pk_data_at(&k);
+        k.data_bytes = 64;
+        uint32_t td[16] = {0};
+        td[0] = A7XX_DESC_A6XX_TEX_MEMOBJ_0__FMT(A7XX_E_FMT6_8_8_8_8_UNORM) |
+                A7XX_DESC_A6XX_TEX_MEMOBJ_0__SWAP(A7XX_E_WXYZ) |
+                A7XX_DESC_A6XX_TEX_MEMOBJ_0__SWIZ_X(A7XX_E_A6XX_TEX_X) |
+                A7XX_DESC_A6XX_TEX_MEMOBJ_0__SWIZ_Y(A7XX_E_A6XX_TEX_Y) |
+                A7XX_DESC_A6XX_TEX_MEMOBJ_0__SWIZ_Z(A7XX_E_A6XX_TEX_Z) |
+                A7XX_DESC_A6XX_TEX_MEMOBJ_0__SWIZ_W(A7XX_E_A6XX_TEX_W);
+        td[1] = A7XX_DESC_A6XX_TEX_MEMOBJ_1__WIDTH(16) | A7XX_DESC_A6XX_TEX_MEMOBJ_1__HEIGHT(16);
+        td[2] = A7XX_DESC_A6XX_TEX_MEMOBJ_2__PITCH(64) | A7XX_DESC_A6XX_TEX_MEMOBJ_2__TYPE(A7XX_E_A6XX_TEX_2D);
+        td[3] = A7XX_DESC_A6XX_TEX_MEMOBJ_3__ARRAY_PITCH(4096);
+        td[5] = A7XX_DESC_A6XX_TEX_MEMOBJ_5__DEPTH(1);
+        memcpy(k.data, td, sizeof td);
+        pk_reloc(&k, 2, 3, ADRENO_IB_RELOC_PACKAGE, ADRENO_IB_ACCESS_READ, 6, 32, 0, data_off, 64);
+        k.relocs[k.nrelocs++] = (struct adreno_ib_reloc){
+            data_off + 16, data_off + 20, ADRENO_IB_RELOC_RESOURCE,
+            mode == 1 ? ADRENO_IB_ACCESS_READ : (ADRENO_IB_ACCESS_READ | ADRENO_IB_ACCESS_WRITE),
+            ADRENO_IB_ALIGN_LOG2_TEXTURE, ADRENO_IB_HI_BITS_DESC,
+            mode == 1 ? RO_ID : RT_ID, 0, mode == 2 ? 512u : 1024u};
+        size_t n = pk_serialize(&k, ib_command_bytes);
+        CHECK(ib_standard_list(&ib_list, ib_entries) == 0);
+        int expect = mode == 0 ? 0 : mode == 1 ? ADRENO_IB_E_ADDRESS : ADRENO_IB_E_BOUNDS;
+        CHECK(ib_command(&ib_list, ib_command_bytes, n) == expect);
+        CHECK(adreno_resource_list_release(&ib_list, &ibfx_ops) == 0);
+    }
+    /* ABI v7 CS direct ST6_CONSTANTS driver-param load: valid 4 vec4 passes; bad count/range/block fails PACKET. */
+    for (int mode = 0; mode < 4; mode++) {
+        ib_setup();
+        ib_standard_fixtures();
+        struct ib_pkg k;
+        memset(&k, 0, sizeof k);
+        uint32_t units = mode == 1 ? 0u : 4u;
+        uint32_t dst = mode == 2 ? 253u : 0u; /* 253 + 4 = 257 > 256 */
+        uint32_t blk = mode == 3 ? A7XX_E_SB6_FS_SHADER : A7XX_E_SB6_CS_SHADER;
+        uint32_t cnt = 3u + 4u * units;
+        pk_pkt7(&k, A7XX_E_CP_LOAD_STATE6_FRAG, cnt);
+        pk_word(&k, A7XX_PKT_CP_LOAD_STATE6_0__DST_OFF(dst) |
+                    A7XX_PKT_CP_LOAD_STATE6_0__STATE_TYPE(A7XX_E_ST6_CONSTANTS) |
+                    A7XX_PKT_CP_LOAD_STATE6_0__STATE_SRC(A7XX_E_SS6_DIRECT) |
+                    A7XX_PKT_CP_LOAD_STATE6_0__STATE_BLOCK(blk) |
+                    A7XX_PKT_CP_LOAD_STATE6_0__NUM_UNIT(units));
+        pk_word(&k, 0); pk_word(&k, 0);
+        for (uint32_t j = 0; j < 4u * units; j++) pk_word(&k, j + 1);
+        size_t n = pk_serialize(&k, ib_command_bytes);
+        CHECK(ib_standard_list(&ib_list, ib_entries) == 0);
+        CHECK(ib_command(&ib_list, ib_command_bytes, n) == (mode == 0 ? 0 : ADRENO_IB_E_PACKET));
         CHECK(adreno_resource_list_release(&ib_list, &ibfx_ops) == 0);
     }
 #if MONITOR_IB
