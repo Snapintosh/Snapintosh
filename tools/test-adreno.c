@@ -87,6 +87,9 @@ static struct regwrite wlog[4096];
 static unsigned nlog;
 static struct {
     uint32_t cx, pwr, sqe, wptr, rptr, fence_status, drop_writes, halt, halt_ack, halt_stuck;
+#if SNAP_ADRENO_A7XX
+    uint32_t hfi_ctrl, secvid_trust;
+#endif
     uint32_t sctlr, tcr, ttbr_lo, ttbr_hi, fsr, far_lo, far_hi, fsynr0, gfsr, cbfrsynra;
     uint32_t tlb_stuck, tlbiasids, tlbsyncs, gic_secure, gic_ds0, rb_cntl;
     uint32_t group[32], cfg[64], pri[256], route[2048], enabled[32], pending[32], ctlr;
@@ -175,10 +178,14 @@ static uint32_t m_rd(void *ctx, uint64_t pa)
         if (r.gic_secure && off == GICD_IPRIORITYR + (0x14c & ~3u)) return *g & ~0xffu;
         return *g;
     }
-    if (behind_cx(pa) && !(r.cx & (1u << 16))) r.mmio_reads_cx_off++;
+    if (behind_cx(pa) && !(r.cx & ADRENO_CX_ON_MASK)) r.mmio_reads_cx_off++;
     switch (pa) {
     case ADRENO_CX_CFG_GDSCR: return r.cx;
     case ADRENO_GMU_PWR_CLK_STATUS: return r.pwr;
+#if SNAP_ADRENO_A7XX
+    case ADRENO_GMU_HFI_CTRL_STATUS: return r.hfi_ctrl;
+    case ADRENO_RBBM_SECVID_TRUST_CNTL: return r.secvid_trust;
+#endif
     case ADRENO_CP_SQE_CNTL: return r.sqe;
     case ADRENO_CP_RB_WPTR: return r.wptr;
     case ADRENO_CP_RB_RPTR: return r.rptr;
@@ -218,7 +225,7 @@ static void m_wr(void *ctx, uint64_t pa, uint32_t v)
         else *g = v;
         return;
     }
-    if (behind_cx(pa) && !(r.cx & (1u << 16))) r.mmio_reads_cx_off++;
+    if (behind_cx(pa) && !(r.cx & ADRENO_CX_ON_MASK)) r.mmio_reads_cx_off++;
     switch (pa) {
     case ADRENO_CP_RB_WPTR:
         if (r.drop_writes) { r.drop_writes--; r.fence_status |= 1; return; }
@@ -302,7 +309,10 @@ static void q1n1_cp_fence(void)
     }
     e = MEMPTRS | ADRENO_PTE_LEAF;
     memcpy(dram + (l3b + 8 * ((0x10200000 >> 12) & 511) - ARENA), &e, 8);
-    r.cx = 1u << 16; r.pwr = 0; r.sqe = 1; r.wptr = r.rptr = 22;
+    r.cx = ADRENO_CX_ON_MASK; r.pwr = 0; r.sqe = 1; r.wptr = r.rptr = 22;
+#if SNAP_ADRENO_A7XX
+    r.hfi_ctrl = 1; r.secvid_trust = 0;
+#endif
     r.rb_cntl = 12 | 2 << 8;                           /* q1n1 RB_CNTL_DEFAULT: 8192 dwords */
     r.sctlr = 0x1167; r.tcr = CB0_TCR; r.ttbr_lo = (uint32_t)ROOT; r.ttbr_hi = 0;
     P = (struct adreno_params){
@@ -354,6 +364,18 @@ static void test_blocks(void)
     CHECK(adreno_block(ADRENO_CX_CFG_GDSCR, ADRENO_F_ALL) >= ADRENO_TRAPPED);
     CHECK(adreno_block(ADRENO_CB0, ADRENO_F_ALL) == ADRENO_SMMU);
     CHECK(adreno_block(ADRENO_CP_RB_WPTR, ADRENO_F_ALL) == ADRENO_PASS);
+#if SNAP_ADRENO_A7XX
+    CHECK(ADRENO_CHIP_ID == 0x43050c01U);
+    CHECK(ADRENO_RBBM_GBIF_HALT == 0x03d00058UL && ADRENO_RBBM_GBIF_HALT_ACK == 0x03d0005cUL);
+    CHECK(ADRENO_RBBM_STATUS == 0x03d00840UL && ADRENO_RBBM_INT_0_STATUS == 0x03d00804UL);
+    CHECK(ADRENO_CP_SQE_CNTL == 0x03d02020UL && ADRENO_CP_HW_FAULT == 0x03d02084UL &&
+          ADRENO_CP_INTERRUPT_STATUS == 0x03d0208cUL);
+    CHECK(ADRENO_GMU_PWR_CLK_STATUS == 0x03d7e340UL && ADRENO_GMU_HFI_CTRL_STATUS == 0x03d7e600UL);
+    CHECK(ADRENO_CX_CFG_GDSCR == 0x03d9953cUL && ADRENO_CX_ON_MASK == (1u << 31));
+    CHECK(ADRENO_RBBM_SECVID_TRUST_CNTL == 0x03d3d000UL);
+    CHECK(adreno_block(ADRENO_GMU_HFI_CTRL_STATUS, ADRENO_F_ALL) == ADRENO_GMU_CX);
+    CHECK(adreno_block(ADRENO_RBBM_SECVID_TRUST_CNTL, ADRENO_F_ALL) == ADRENO_PASS);
+#endif
 }
 
 /* The stage-2 passthrough exactly as vcpu_stage2_prepare builds it, walked. */
@@ -433,7 +455,12 @@ static void test_adopt(void)
         {"sqe", 0, ADRENO_E_SQE}, {"rptr", 0, ADRENO_E_RING}, {"root", 0, ADRENO_E_ROOT},
         {"bypass", 0, ADRENO_E_CB0},
         /* review: a GX-side GBIF halt a previous quiesce left, before any CB0/CP read. */
-        {"gbif halted", 0, ADRENO_E_HALT}};
+        {"gbif halted", 0, ADRENO_E_HALT},
+#if SNAP_ADRENO_A7XX
+        {"hfi not ready", 0, ADRENO_E_GX},
+        {"secvid trusted", 0, ADRENO_E_SQE},
+#endif
+    };
     for (unsigned n = 0; n < sizeof(cases) / sizeof(cases[0]); n++) {
         q1n1_cp_fence();
         switch (n) {
@@ -448,6 +475,10 @@ static void test_adopt(void)
         case 8: { uint64_t e = 0x12345003; memcpy(dram + (ROOT + 16 - ARENA), &e, 8); } break;
         case 9: r.sctlr &= ~1u; P.cb0_sctlr &= ~1u; break;          /* both agree: still refused */
         case 10: r.halt = r.halt_ack = 1; break;
+#if SNAP_ADRENO_A7XX
+        case 11: r.hfi_ctrl = 0; break;
+        case 12: r.secvid_trust = 1; break;
+#endif
         }
         CHECK(adreno_adopt(&ops, &P, &S, MEM_LOW, MEM_HIGH) == cases[n].want);
         CHECK((int64_t)S.prepare == cases[n].want);
@@ -933,7 +964,7 @@ static void test_mirror(void)
     CHECK(mirror(ADRENO_WINDOW_END - 0x4000, 0x4000) == 0 && smmu_walk(ADRENO_WINDOW_END - 0x1000, 0));
     r.cx = 0;
     CHECK(mirror(0x40000000, 0x4000) == ADRENO_E_CX && r.mmio_reads_cx_off == 0);
-    r.cx = 1u << 16;
+    r.cx = ADRENO_CX_ON_MASK;
     /* q1n1's own translations below 1 GiB never move. */
     CHECK(smmu_walk(0x10200000, 0) == (MEMPTRS | ADRENO_PTE_LEAF));
     CHECK(S.map_pages - S.unmap_pages == S.live_pages);
@@ -959,9 +990,14 @@ static void test_fault(void)
 
 static void test_smc(void)
 {
-    /* The allow-list, byte for byte q1n1's q1n1_gpu_smc_allowed. */
+    /* The allow-list, byte for byte q1n1's q1n1_gpu_smc_allowed (on SP11 X1-85, GPU_INIT is absent). */
+#if SNAP_ADRENO_A7XX
+    CHECK(!adreno_smc_allowed(0x42002801, 1, 9, 0));
+    CHECK(!adreno_smc_allowed(0x42002801, 1, 1, 0) && !adreno_smc_allowed(0x42002801, 1, 0xf, 0));
+#else
     CHECK(adreno_smc_allowed(0x42002801, 1, 9, 0));
     CHECK(adreno_smc_allowed(0x42002801, 1, 1, 0) && adreno_smc_allowed(0x42002801, 1, 0xf, 0));
+#endif
     CHECK(!adreno_smc_allowed(0x42002801, 1, 0, 0) && !adreno_smc_allowed(0x42002801, 1, 0x10, 0));
     CHECK(!adreno_smc_allowed(0x42002801, 2, 9, 0) && !adreno_smc_allowed(0x42002801, 1, 9, 1));
     CHECK(adreno_smc_allowed(0x42000c1b, 4, 0xffff0000, 0xffffffff));
@@ -972,6 +1008,10 @@ static void test_smc(void)
     q1n1_cp_fence();
     uint64_t x[8] = {0xc4000003, 0, 0, 0};                             /* PSCI CPU_ON: refused */
     CHECK(adreno_smc(&ops, P.flags, &S, x) == -1 && tz.calls == 0 && S.smc_refused == 1);
+#if SNAP_ADRENO_A7XX
+    uint64_t y[8] = {0x42002801, 1, 9, 0};
+    CHECK(adreno_smc(&ops, P.flags, &S, y) == -1 && tz.calls == 0 && S.smc_refused == 2);
+#else
     /* q1n1 made the init call at B3: answered without TrustZone. */
     uint64_t y[8] = {0x42002801, 1, 9, 0};
     CHECK(adreno_smc(&ops, P.flags | ADRENO_F_TZ_DONE, &S, y) == 0 && tz.calls == 0 && y[0] == 0 &&
@@ -983,12 +1023,13 @@ static void test_smc(void)
     CHECK(S.status & ADRENO_S_TZ_DONE);
     uint64_t again[8] = {0x42002801, 1, 9, 0};
     CHECK(adreno_smc(&ops, P.flags, &S, again) == 0 && tz.calls == 1 && S.smc_cached == 2);
+#endif
     /* The aperture call: the payload supplies the fill words; INTERRUPTED is
      * resumed with x0 = 1 and TrustZone's session in x6 (QCOM_A6 quirk). */
     tz.interrupts = 3; tz.session = 0xabc; tz.final = 0;
     uint64_t a[8] = {0x42000c1b, 4, 0xffff0000, 0xffffffff};
     CHECK(adreno_smc(&ops, P.flags, &S, a) == 0 && a[0] == 0);
-    CHECK(tz.calls == 5 && tz.resumed_x0 == 1 && tz.resumed_x6 == 0xabc && S.smc_resumes == 3);
+    CHECK(tz.calls == (SNAP_ADRENO_A7XX ? 4u : 5u) && tz.resumed_x0 == 1 && tz.resumed_x6 == 0xabc && S.smc_resumes == 3);
     CHECK(tz.last[2] == 0xffff0000 && tz.last[3] == 0xffffffff && tz.last[4] == 0xffffffff &&
           tz.last[5] == 0xffffffff);
     /* A reply that never stops being INTERRUPTED is bounded (q1n1's 1024). */

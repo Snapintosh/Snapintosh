@@ -128,9 +128,15 @@ _Static_assert(ADRENO_IB_POLL_DIVISOR >= 1, "the soft budget is at most 1 s, und
 #define ADRENO_RECOVER_BURST 4u              /* resets allowed within ADRENO_RECOVER_WINDOW_SECONDS (R24) */
 #define ADRENO_RECOVER_WINDOW_SECONDS 60u
 #define ADRENO_RECOVER_MAX 16u               /* resets per boot */
+#if SNAP_ADRENO_A7XX
+/* A7XX reset registers (a6xx.xml variants="A6XX-A7XX"; Boot 41 verified RBBM_SW_RESET_CMD=0x043, GBIF_HALT=0x3c45/6). */
+#define ADRENO_RBBM_INT_CLEAR_CMD 0x03d000dcUL   /* A7XX RBBM_INT_CLEAR_CMD 0x037 */
+#define ADRENO_RBBM_SW_RESET_CMD  0x03d0010cUL   /* A7XX RBBM_SW_RESET_CMD 0x043 */
+#else
 /* A8XX registers only the reset uses (Mesa a6xx.xml; tools/test-gen-adreno-recover-table.py checks the offsets). */
 #define ADRENO_RBBM_INT_CLEAR_CMD 0x03d00184UL   /* A8XX_RBBM_INT_CLEAR_CMD 0x061 (W1C of RBBM_INT_0_STATUS) */
 #define ADRENO_RBBM_SW_RESET_CMD 0x03d001ccUL    /* A8XX_RBBM_SW_RESET_CMD 0x073 */
+#endif
 #define ADRENO_GBIF_HALT 0x03d0f114UL            /* A6XX_GBIF_HALT 0x3c45 (CX GBIF: client 1, arbiter 2) */
 #define ADRENO_GBIF_HALT_ACK 0x03d0f118UL        /* A6XX_GBIF_HALT_ACK 0x3c46 */
 #define ADRENO_GBIF_SCACHE_CNTL0 0x03d0f004UL    /* q1n1 llcc-gpu (a8xx_llc_activate): the GPU's LLCC SCIDs, kept */

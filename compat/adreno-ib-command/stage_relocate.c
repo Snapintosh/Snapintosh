@@ -88,12 +88,29 @@ static int register_field(uint32_t base, struct field *f, int *textures)
     return 0;
 }
 
+#if SNAP_ADRENO_A7XX
+/* On A7XX (a6xx.xml), GRAS_LRZ_BUFFER_BASE (reg64 waddress) sits at 0x8103..0x8104 instead of A8XX's 0x8104..0x8105,
+ * and 0x8105 is the 32-bit GRAS_LRZ_BUFFER_PITCH. Map the address row to 0x8103 so an unrelocated write to 0x8103
+ * cannot bypass address validation on SP11. */
+#define A7XX_REG_GRAS_LRZ_BUFFER_BASE  0x8103u
+#define A7XX_REG_GRAS_LRZ_BUFFER_PITCH 0x8105u
+static uint32_t reg_row_offset(const struct a8xx_reg_info *r)
+{
+    if (r->offset == A8XX_REG_GRAS_LRZ_BUFFER_BASE) return A7XX_REG_GRAS_LRZ_BUFFER_BASE;
+    if (r->offset == A8XX_REG_GRAS_LRZ_MRT_BUFFER_INFO_0) return A7XX_REG_GRAS_LRZ_BUFFER_PITCH;
+    return r->offset;
+}
+#else
+static uint32_t reg_row_offset(const struct a8xx_reg_info *r) { return r->offset; }
+#endif
+
 static const struct a8xx_reg_info *address_row(const struct adreno_ib_tables *t, uint32_t reg, uint32_t *half)
 {
     for (uint32_t n = 0; n < t->address_rows; n++) {
         const struct a8xx_reg_info *r = &a8xx_ib_regs[t->address_row[n]];
-        if (reg < r->offset) continue;
-        uint32_t delta = reg - r->offset, stride = r->count > 1 ? r->stride : 2;
+        uint32_t base = reg_row_offset(r);
+        if (reg < base) continue;
+        uint32_t delta = reg - base, stride = r->count > 1 ? r->stride : 2;
         if (delta / stride < r->count && delta % stride < 2) {
             *half = delta % stride;
             return r;
@@ -111,6 +128,7 @@ int adreno_ib_tables_init(struct adreno_ib_tables *t)
     for (uint32_t row = 0; row < A8XX_REGS_IB_COUNT; row++) {
         const struct a8xx_reg_info *r = &a8xx_ib_regs[row];
         uint32_t halves = r->bits == 64 ? 2 : 1;
+        uint32_t base = reg_row_offset(r);
         if (!r->count || (r->bits != 32 && r->bits != 64) || (r->count > 1 && r->stride < halves))
             return ADRENO_IB_E_FORMAT;
         if (r->flags & A8XX_REG_FLAG_ADDRESS) {
@@ -125,22 +143,25 @@ int adreno_ib_tables_init(struct adreno_ib_tables *t)
         }
         for (uint32_t i = 0; i < r->count; i++)
             for (uint32_t h = 0; h < halves; h++) {
-                uint64_t offset = r->offset + (uint64_t)i * r->stride + h;
+                uint64_t offset = base + (uint64_t)i * r->stride + h;
                 if (offset >= ADRENO_IB_REG_LIMIT) return ADRENO_IB_E_FORMAT;
                 if (!bit_get(t->allowed, offset)) { bit_set(t->allowed, offset); known++; }
                 if (r->flags & A8XX_REG_FLAG_ADDRESS) bit_set(t->address, offset);
             }
     }
-    if (known != ADRENO_IB_KNOWN_OFFSETS) return ADRENO_IB_E_FORMAT;   /* the two generators no longer agree */
+    if (known != ADRENO_IB_FIREWALL_KNOWN_OFFSETS) return ADRENO_IB_E_FORMAT;   /* the two generators no longer agree */
     uint32_t removed = 0;
-    for (uint32_t p = 0; p < ADRENO_IB_PROTECT_COUNT; p++) {
-        uint64_t first = ADRENO_IB_PROTECT_REG(adreno_ib_protect[p]);
-        uint64_t last = first + ADRENO_IB_PROTECT_LEN(adreno_ib_protect[p]);
-        if (ADRENO_IB_PROTECT_LAST_SPAN_INF && p + 1 == ADRENO_IB_PROTECT_COUNT) last = ADRENO_IB_REG_LIMIT - 1;
+    for (uint32_t p = 0; p < ADRENO_IB_FIREWALL_PROTECT_COUNT; p++) {
+        uint32_t word = ADRENO_IB_FIREWALL_PROTECT[p];
+        if (!word) continue;   /* unused slot (a7xx leaves slots 45..46 zero; a6xx_gpu.c skips them) */
+        uint64_t first = ADRENO_IB_FIREWALL_PROTECT_REG(word);
+        uint64_t last = first + ADRENO_IB_FIREWALL_PROTECT_LEN(word);
+        if (ADRENO_IB_FIREWALL_PROTECT_LAST_SPAN_INF && p + 1 == ADRENO_IB_FIREWALL_PROTECT_COUNT)
+            last = ADRENO_IB_REG_LIMIT - 1;
         for (uint64_t o = first; o <= last && o < ADRENO_IB_REG_LIMIT; o++)
             if (bit_get(t->allowed, o)) { bit_clear(t->allowed, o); removed++; }
     }
-    if (removed != ADRENO_IB_KNOWN_PROTECTED) return ADRENO_IB_E_FORMAT;
+    if (removed != ADRENO_IB_FIREWALL_KNOWN_PROTECTED) return ADRENO_IB_E_FORMAT;
     t->allowed_offsets = known - removed;
     return 0;
 }

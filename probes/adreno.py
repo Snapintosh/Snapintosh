@@ -68,7 +68,13 @@ def pool_reservation_bytes():
 
 assert pool_bytes() == POOL_BYTES and pool_bytes(True) == 0x1E0F000
 CHIP_ID = 0x44070041                    # q1n1 Stage 1: 0x44070001 | 4 slices << 4 (PROVEN)
+CHIP_ID_SP11 = 0x43050C01               # SP11 Adreno X1-85 (a7xx / gen70500, OBSERVED Boots 40-41)
+VALID_CHIP_IDS = (CHIP_ID, CHIP_ID_SP11)
+PANEL_SP11 = (2880, 1920)               # SP11 2880x1920 OLED (OBSERVED Boots 31 & 41)
+PANEL_WIDTH_PROPERTY = 'snapintosh,panel-width'
+PANEL_HEIGHT_PROPERTY = 'snapintosh,panel-height'
 GICD_A16 = 0x17000000                   # q1n1 gicv3.c: MADT on BIOS312 (PROVEN)
+GICD_SP11 = 0x17000000                  # SP11 X1E80100 GICv3 distributor (config/monitor-profile-sp11-m1.json)
 F_ENABLE, F_CX_MISC, F_DART, F_RING, F_TZ_DONE, F_SELF_IRQ = 1, 2, 4, 8, 16, 32
 GPU_NODE = '/device-tree/arm-io/adreno'
 DART_NODE = '/device-tree/arm-io/dart-adreno'
@@ -93,6 +99,8 @@ class AdrenoSpec:
     ring_test: bool = True        # Stage 4 monitor fences; off when the guest owns its ring
     display_slot: bool = False    # adreno-display replaces a withdrawn disp0 (display_slot())
     va_wide: bool = False         # ADRENO_VA_WIDE: [1 GiB, 16 GiB), CB0 T0SZ 30, pool outside the arena
+    chip_id: int = CHIP_ID        # 0x44070041 (A16 X2-90) or 0x43050C01 (SP11 X1-85)
+    panel_size: tuple[int, int] | None = None  # optional (width, height), e.g. (2880, 1920) for SP11 OLED
 
     def flags(self):
         return (F_ENABLE | (F_CX_MISC if self.cx_misc else 0) | (F_DART if self.dart else 0) |
@@ -144,7 +152,14 @@ def _node(dt, parent, path, props):
     dt.children[parent].append(path)
 
 
-def display_slot(dt):
+def _panel_dims(panel_size):
+    if (not isinstance(panel_size, tuple) or len(panel_size) != 2 or
+            not all(isinstance(v, int) and 0 < v <= 0xFFFF for v in panel_size)):
+        raise ValueError(f'invalid Adreno panel_size {panel_size!r}')
+    return panel_size
+
+
+def display_slot(dt, panel_size=None):
     """AdrenoDisplay's entry in IOMobileFramebuffer.framework's display count.
 
     The framework enumerates only when /arm-io has a display-subsystem or
@@ -157,9 +172,14 @@ def display_slot(dt):
         kind = dt.get(child, 'device_type')
         if kind is not None and bytes(kind).rstrip(b'\0') in DISPLAY_TYPES:
             raise ValueError(f'{child} is still a display-subsystem; withdraw it first')
-    _node(dt, bus, SLOT_NODE, {'name': b'adreno-display\0',
-                               'compatible': SLOT_MATCH.encode() + b'\0',
-                               'device_type': b'display-subsystem\0'})
+    props = {'name': b'adreno-display\0',
+             'compatible': SLOT_MATCH.encode() + b'\0',
+             'device_type': b'display-subsystem\0'}
+    if panel_size is not None:
+        w, h = _panel_dims(panel_size)
+        props[PANEL_WIDTH_PROPERTY] = struct.pack('<I', w)
+        props[PANEL_HEIGHT_PROPERTY] = struct.pack('<I', h)
+    _node(dt, bus, SLOT_NODE, props)
     return SLOT_NODE
 
 
@@ -192,17 +212,23 @@ def prepare_tree(dt, spec, owned=()):
             irqs = struct.iter_unpack('<I', props['interrupts'].value[:len(props['interrupts'].value) // 4 * 4])
             if {GPU_IRQ, DART_IRQ} & {v for (v,) in irqs}:
                 raise ValueError(f'{path} already uses AIC {GPU_IRQ} or {DART_IRQ}')
+    if spec.chip_id not in VALID_CHIP_IDS:
+        raise ValueError(f'unsupported Adreno chip_id {spec.chip_id:#x}')
     phandle = _phandle(dt)
     gpu = {
         'name': b'adreno\0', 'compatible': MATCH.encode() + b'\0', 'device_type': b'adreno\0',
         'reg': b''.join(struct.pack('<QQ', CHILD_BASE + (pa - GPU_PA), size)
                         for pa, size, _ in passthrough(spec)),
         'interrupt-parent': aic, 'interrupts': struct.pack('<I', GPU_IRQ),
-        'chip-id': struct.pack('<I', CHIP_ID),
+        'chip-id': struct.pack('<I', spec.chip_id),
         # HVC #0 with x0 = 0x42002801 or 0x42000c1b (compat/adreno.h allow-list).
         'snapintosh,smc-hvc': struct.pack('<I', 1),
         'AAPL,phandle': struct.pack('<I', phandle + 2),
     }
+    if spec.panel_size is not None:
+        w, h = _panel_dims(spec.panel_size)
+        gpu[PANEL_WIDTH_PROPERTY] = struct.pack('<I', w)
+        gpu[PANEL_HEIGHT_PROPERTY] = struct.pack('<I', h)
     if spec.dart and not spec.ring_test:
         gpu['snapintosh,guest-fence-abi'] = struct.pack('<I', 1)
         gpu['snapintosh,guest-unmap-abi'] = struct.pack('<I', 1)
@@ -268,7 +294,7 @@ def advertise_guest_net(dt):
     dt.add(GPU_NODE, NET_ABI_PROPERTY, struct.pack('<I', NET_ABI))
 
 
-def load_adoption(path, info, wide=False):
+def load_adoption(path, info, wide=False, chip_id=None):
     """q1n1's adoption record, checked against the live bootinfo it must describe (`wide`: from
     `a16gpu.py adopt --va-wide`, for an AdrenoSpec.va_wide launch)."""
     record = json.loads(open(path).read()) if isinstance(path, str) else dict(path)
@@ -286,13 +312,18 @@ def load_adoption(path, info, wide=False):
     for ok, why in checks:
         if not ok:
             raise ValueError(f'adoption refused: {why}')
-    validate_adoption(record, wide)
+    validate_adoption(record, wide, chip_id=chip_id)
     return record
 
 
-def validate_adoption(record, wide=False):
+def validate_adoption(record, wide=False, chip_id=None):
     """Layout checks the monitor repeats in part (adreno_adopt). `wide`: the record must come from
     `a16gpu.py cp-fence --va-wide` (CB0 T0SZ 30); otherwise from the default cp-fence (T0SZ 32)."""
+    if 'chip_id' in record:
+        if record['chip_id'] not in VALID_CHIP_IDS:
+            raise ValueError(f'adoption record chip_id {record["chip_id"]!r} is unsupported')
+        if chip_id is not None and record['chip_id'] != chip_id:
+            raise ValueError(f'adoption record chip_id {record["chip_id"]:#x} differs from profile {chip_id:#x}')
     a0, size = record['arena']['base'], record['arena']['size']
     def inside(pa, n):
         return a0 <= pa and n <= size and pa - a0 <= size - n
@@ -328,7 +359,7 @@ def params_words(spec, record, ring_at=None, pool_pa=None):
         return [0] * PARAMS_WORDS
     if record is None:
         raise ValueError('an Adreno profile needs q1n1\'s adoption record (SNAP_ADRENO_ADOPT)')
-    validate_adoption(record, spec.va_wide)
+    validate_adoption(record, spec.va_wide, chip_id=spec.chip_id)
     if spec.va_wide:
         check_pool_reservation(record, pool_pa)
     elif pool_pa is not None:
@@ -370,17 +401,20 @@ def check_disjoint(record, ranges):
             raise ValueError(f'the q1n1 GPU arena {a0:#x}+{size:#x} overlaps {base:#x}+{n:#x}')
 
 
-def fixture_record(arena_base=0xFCC00000, generation=6, wide=False):
+def fixture_record(arena_base=0xFCC00000, generation=6, wide=False, chip_id=None):
     """A record in the shape `a16gpu.py adopt` writes, for offline builds and tests (`wide`: after
     `cp-fence --va-wide`, CB0 T0SZ 30)."""
     tables = arena_base + 0x80000                     # q1n1 build_tables: CB0 half of 'tables'
     memptrs = arena_base + 0x148000
-    return {'schema': ADOPT_SCHEMA, 'stage_generation': generation, 'ready': True,
-            'arena': {'base': arena_base, 'size': 32 << 20}, 'gicd': GICD_A16,
-            'cb0': {'ttbr0': tables, 'tcr': 0x802020 - CB0_T0SZ + (CB0_T0SZ_WIDE if wide else CB0_T0SZ),
-                    'sctlr': 0x1167},
-            'ring': {'pa': arena_base + 0x140000, 'va': 0x10100000, 'dwords': 8192, 'wptr': 22},
-            'memptrs': {'pa': memptrs, 'va': 0x10200000},
-            'fence': {'pa': memptrs + FENCE_OFF, 'va': 0x10200000 + FENCE_OFF},
-            'pool': {'pa': arena_base + 0x1400000, 'size': 0x603000},
-            'tz_init_done': True}
+    rec = {'schema': ADOPT_SCHEMA, 'stage_generation': generation, 'ready': True,
+           'arena': {'base': arena_base, 'size': 32 << 20}, 'gicd': GICD_A16,
+           'cb0': {'ttbr0': tables, 'tcr': 0x802020 - CB0_T0SZ + (CB0_T0SZ_WIDE if wide else CB0_T0SZ),
+                   'sctlr': 0x1167},
+           'ring': {'pa': arena_base + 0x140000, 'va': 0x10100000, 'dwords': 8192, 'wptr': 22},
+           'memptrs': {'pa': memptrs, 'va': 0x10200000},
+           'fence': {'pa': memptrs + FENCE_OFF, 'va': 0x10200000 + FENCE_OFF},
+           'pool': {'pa': arena_base + 0x1400000, 'size': 0x603000},
+           'tz_init_done': True}
+    if chip_id is not None:
+        rec['chip_id'] = chip_id
+    return rec

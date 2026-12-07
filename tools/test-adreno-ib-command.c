@@ -43,7 +43,11 @@
 #define ADRENO_FILL_COMMAND_TEST_ENTRY fill_command_main
 #include "test-adreno-fill-command.c"
 #include "adreno-ib-command.h"
+#if SNAP_ADRENO_A7XX
+#include "adreno-a7xx-protect-tables.h"
+#else
 #include "adreno-ib-tables.h"
+#endif
 #include "../gpu/adreno-kext/include/AdrenoA8xxRegs.h"
 #if __has_include("adreno-ib.h")
 #include "adreno-ib.h"
@@ -55,6 +59,9 @@
 /* ---- model extension: the registers the IB path reads, and a CP for the IB ring words -------------------- */
 static struct {
     uint32_t rbbm_status, int0, cp_global;
+#if SNAP_ADRENO_A7XX
+    uint32_t hw_fault;
+#endif
     int stall, error_after_ib;
     unsigned ibs, ib_writable, events, event_writes, waits, mem_writes, wptr_writes;
     uint32_t fetched[ADRENO_IB_MAX_DWORDS], fetched_dwords;   /* the production IB limit (1 MiB of packets) */
@@ -189,6 +196,9 @@ static uint32_t ib_rd(void *ctx, uint64_t pa)
     case ADRENO_RBBM_STATUS: return cpm.pending ? 3 : cpm.rbbm_status;
     case ADRENO_RBBM_INT_0_STATUS: return cpm.int0;
     case ADRENO_CP_INTERRUPT_STATUS_GLOBAL: return cpm.cp_global;
+#if SNAP_ADRENO_A7XX
+    case ADRENO_CP_HW_FAULT: return cpm.hw_fault;
+#endif
     }
     return m_rd(ctx, pa);
 }
@@ -535,6 +545,25 @@ static uint8_t ib_command_bytes[0x10000];
 /* ---- built-in checks --------------------------------------------------------------------------------------- */
 static void test_ib_tables(void)
 {
+#if SNAP_ADRENO_A7XX
+    CHECK(ib_tables.allowed_offsets == 930u);
+    CHECK(ib_tables.address_rows == 23);
+    unsigned allowed = 0;
+    for (uint32_t o = 0; o < ADRENO_IB_REG_LIMIT; o++) allowed += (unsigned)((ib_tables.allowed[o / 64] >> (o % 64)) & 1);
+    CHECK(allowed == ib_tables.allowed_offsets);
+    for (uint32_t p = 0; p < ADRENO_A7XX_PROTECT_COUNT; p++) {    /* no protected a7xx offset survives */
+        uint32_t w = adreno_a7xx_protect[p];
+        if (!w) continue;
+        uint32_t first = ADRENO_A7XX_PROTECT_REG(w), last = first + ADRENO_A7XX_PROTECT_LEN(w);
+        if (ADRENO_A7XX_PROTECT_LAST_SPAN_INF && p + 1 == ADRENO_A7XX_PROTECT_COUNT) last = ADRENO_IB_REG_LIMIT - 1;
+        for (uint32_t o = first; o <= last && o < ADRENO_IB_REG_LIMIT; o++)
+            CHECK(!((ib_tables.allowed[o / 64] >> (o % 64)) & 1));
+    }
+    /* A7XX GRAS_LRZ_BUFFER_BASE sits at 0x8103..0x8104 (waddress); 0x8105 is GRAS_LRZ_BUFFER_PITCH (non-address). */
+    CHECK((ib_tables.address[0x8103u / 64] >> (0x8103u % 64)) & 1);
+    CHECK((ib_tables.address[0x8104u / 64] >> (0x8104u % 64)) & 1);
+    CHECK(!((ib_tables.address[0x8105u / 64] >> (0x8105u % 64)) & 1));
+#else
     CHECK(ib_tables.allowed_offsets == ADRENO_IB_KNOWN_OFFSETS - ADRENO_IB_KNOWN_PROTECTED);
     CHECK(ib_tables.address_rows == 23); /* exact draw baseline18 plus five explicit CS address registers */
     unsigned allowed = 0;
@@ -544,6 +573,7 @@ static void test_ib_tables(void)
         uint32_t first = ADRENO_IB_PROTECT_REG(adreno_ib_protect[p]), last = first + ADRENO_IB_PROTECT_LEN(adreno_ib_protect[p]);
         for (uint32_t o = first; o <= last && o < ADRENO_IB_REG_LIMIT; o++) CHECK(!((ib_tables.allowed[o / 64] >> (o % 64)) & 1));
     }
+#endif
 }
 static void test_ib_probe(void)
 {
@@ -988,6 +1018,170 @@ static int replay(const char *dir)
     return failures ? 1 : 0;
 }
 
+static void test_ib_firewall_memcpy_and_a7xx(void)
+{
+    /* Hardware safety cap (AGENTS.md rule 5): CP_MEMCPY <= 1 MiB accepted; > 1 MiB refused before any doorbell. */
+    static const uint32_t bad_dwords[] = {
+        (uint32_t)(ADRENO_IB_MEMCPY_MAX_BYTES / 4 + 1),   /* 1 MiB + 4 B */
+        (uint32_t)((4UL << 20) / 4),                      /* 4 MiB (hung the GPU) */
+    };
+    for (unsigned i = 0; i < sizeof bad_dwords / sizeof bad_dwords[0]; i++) {
+        ib_setup();
+        ib_standard_fixtures();
+        struct ib_pkg k;
+        memset(&k, 0, sizeof k);
+        pk_pkt7(&k, A8XX_E_CP_MEMCPY, 5);
+        pk_word(&k, bad_dwords[i]);
+        pk_word(&k, 0); pk_word(&k, 0);
+        pk_word(&k, 0); pk_word(&k, 0);
+        pk_reloc(&k, 2, 3, ADRENO_IB_RELOC_RESOURCE, ADRENO_IB_ACCESS_READ, 2, 32, RO_ID, 0, 0x4000);
+        pk_reloc(&k, 4, 5, ADRENO_IB_RELOC_RESOURCE, ADRENO_IB_ACCESS_WRITE, 2, 32, RT_ID, 0, 0x4000);
+        size_t n = pk_serialize(&k, ib_command_bytes);
+        CHECK(ib_standard_list(&ib_list, ib_entries) == 0);
+        CHECK(ib_command(&ib_list, ib_command_bytes, n) == ADRENO_IB_E_BOUNDS);
+        CHECK(ib_ring_calls == 0 && cpm.ibs == 0);
+        CHECK(adreno_resource_list_release(&ib_list, &ibfx_ops) == 0);
+    }
+    /* Direct validator boundary check: exact 1 MiB CP_MEMCPY passes, 1 MiB + 4 B fails even when relocs cover it. */
+    for (int over = 0; over < 2; over++) {
+        ib_setup();
+        struct ib_pkg k;
+        memset(&k, 0, sizeof k);
+        const uint64_t bytes = ADRENO_IB_MEMCPY_MAX_BYTES + (over ? 4ull : 0ull);
+        pk_pkt7(&k, A8XX_E_CP_MEMCPY, 5);
+        pk_word(&k, (uint32_t)(bytes / 4));
+        pk_word(&k, 0); pk_word(&k, 0);
+        pk_word(&k, 0); pk_word(&k, 0);
+        pk_reloc(&k, 2, 3, ADRENO_IB_RELOC_RESOURCE, ADRENO_IB_ACCESS_READ, 2, 32, RO_ID, 0, bytes);
+        pk_reloc(&k, 4, 5, ADRENO_IB_RELOC_RESOURCE, ADRENO_IB_ACCESS_WRITE, 2, 32, RT_ID, 0, bytes);
+        size_t n = pk_serialize(&k, ib_command_bytes);
+        CHECK(adreno_ib_stage(&ib_work, ib_command_bytes, n) == 0);
+        struct adreno_ib_work *w = &ib_work;
+        w->relocs[0].kind = ADRENO_IB_RELOC_RESOURCE;
+        uint64_t src_va = ADRENO_WINDOW_BASE + 0x1000000ull, dst_va = ADRENO_WINDOW_BASE + 0x2000000ull;
+        uint32_t slo = (uint32_t)src_va, shi = (uint32_t)(src_va >> 32);
+        uint32_t dlo = (uint32_t)dst_va, dhi = (uint32_t)(dst_va >> 32);
+        memcpy(w->package + 8, &slo, 4); memcpy(w->package + 12, &shi, 4);
+        memcpy(w->package + 16, &dlo, 4); memcpy(w->package + 20, &dhi, 4);
+        w->order[0] = 0; w->order[1] = 1;
+        memset(w->targets, 0, ADRENO_IB_TARGET_WORDS * sizeof w->targets[0]);
+        w->targets[0] = (1ull << 2) | (1ull << 3) | (1ull << 4) | (1ull << 5);
+        CHECK(adreno_ib_validate(w) == (over ? ADRENO_IB_E_BOUNDS : 0));
+    }
+    /* End-to-end 4 KiB CP_MEMCPY executes through CB0 cleanly. */
+    ib_setup();
+    ib_standard_fixtures();
+    for (uint64_t o = 0; o < 0x1000; o += 4) dev_wr32(ibfx[1].pa + o, 0x7a000000u | (uint32_t)o);
+    struct ib_pkg copy_pkg;
+    memset(&copy_pkg, 0, sizeof copy_pkg);
+    pk_pkt7(&copy_pkg, A8XX_E_CP_MEMCPY, 5);
+    pk_word(&copy_pkg, 0x1000 / 4);
+    pk_word(&copy_pkg, 0); pk_word(&copy_pkg, 0);
+    pk_word(&copy_pkg, 0); pk_word(&copy_pkg, 0);
+    pk_reloc(&copy_pkg, 2, 3, ADRENO_IB_RELOC_RESOURCE, ADRENO_IB_ACCESS_READ, 2, 32, RO_ID, 0, 0x1000);
+    pk_reloc(&copy_pkg, 4, 5, ADRENO_IB_RELOC_RESOURCE, ADRENO_IB_ACCESS_WRITE, 2, 32, RT_ID, 0, 0x1000);
+    size_t cn = pk_serialize(&copy_pkg, ib_command_bytes);
+    CHECK(ib_standard_list(&ib_list, ib_entries) == 0);
+    CHECK(ib_command(&ib_list, ib_command_bytes, cn) == 0);
+#if MONITOR_IB
+    CHECK(cpm.copies == 1 && cpm.copy_bytes == 0x1000);
+    for (uint64_t o = 0; o < 0x1000; o += 4) CHECK(m_rd(0, ibfx[0].pa + o) == (0x7a000000u | (uint32_t)o));
+#endif
+    CHECK(adreno_resource_list_release(&ib_list, &ibfx_ops) == 0);
+
+#if SNAP_ADRENO_A7XX
+    /* Protected A7XX registers (adreno-a7xx-protect-tables.h) must fail closed via both PKT4 and CRB. */
+    static const uint32_t protected_a7xx[] = {
+        0x0043u, /* RBBM_SW_RESET_CMD */
+        0x0201u, /* RBBM_INT_0_STATUS */
+        0x0807u, /* CP_RB_WPTR */
+        0x0808u, /* CP_SQE_CNTL */
+        0x0821u, /* CP_HW_FAULT */
+        0x0823u, /* CP_INTERRUPT_STATUS */
+        0x0844u, /* CP_APRIV_CNTL */
+        0x084fu, /* CP_PROTECT_CNTL */
+        0x0850u, /* CP_PROTECT(0) */
+        0x3c45u, /* GBIF_HALT */
+        0x8630u, /* a730_protect[19] NORDWR */
+        0x9624u, /* a730_protect[24] NORDWR */
+        0xae50u, /* a730_protect[30] NORDWR */
+        0xf400u, /* RBBM_SECVID_TRUST_CNTL */
+    };
+    for (unsigned i = 0; i < sizeof protected_a7xx / sizeof protected_a7xx[0]; i++) {
+        for (int pkt4 = 0; pkt4 < 2; pkt4++) {
+            ib_setup();
+            ib_standard_fixtures();
+            struct ib_pkg k;
+            memset(&k, 0, sizeof k);
+            if (pkt4) {
+                pk_word(&k, a8xx_pkt4_hdr(protected_a7xx[i], 1));
+                pk_word(&k, 0);
+            } else {
+                pk_pkt7(&k, A8XX_E_CP_CONTEXT_REG_BUNCH, 2);
+                pk_word(&k, protected_a7xx[i]);
+                pk_word(&k, 0);
+            }
+            size_t n = pk_serialize(&k, ib_command_bytes);
+            CHECK(ib_standard_list(&ib_list, ib_entries) == 0);
+            CHECK(ib_command(&ib_list, ib_command_bytes, n) == ADRENO_IB_E_REGISTER);
+            CHECK(ib_ring_calls == 0 && cpm.ibs == 0);
+            CHECK(adreno_resource_list_release(&ib_list, &ibfx_ops) == 0);
+        }
+    }
+    /* A7XX GRAS_LRZ_BUFFER_BASE (0x8103..0x8104): unrelocated or read-only fails closed; WRITE reloc passes. */
+    for (int mode = 0; mode < 3; mode++) {
+        ib_setup();
+        ib_standard_fixtures();
+        struct ib_pkg k;
+        memset(&k, 0, sizeof k);
+        pk_pkt7(&k, A8XX_E_CP_CONTEXT_REG_BUNCH, 4);
+        pk_word(&k, 0x8103u); pk_word(&k, mode == 0 ? 0x40100000u : 0u);
+        pk_word(&k, 0x8104u); pk_word(&k, 0u);
+        if (mode == 1)
+            pk_reloc(&k, 2, 4, ADRENO_IB_RELOC_RESOURCE, ADRENO_IB_ACCESS_READ, 6, 32, RO_ID, 0, 0x4000);
+        else if (mode == 2)
+            pk_reloc(&k, 2, 4, ADRENO_IB_RELOC_RESOURCE, ADRENO_IB_ACCESS_READ | ADRENO_IB_ACCESS_WRITE, 6, 32, RT_ID, 0, 0x4000);
+        size_t n = pk_serialize(&k, ib_command_bytes);
+        CHECK(ib_standard_list(&ib_list, ib_entries) == 0);
+        CHECK(ib_command(&ib_list, ib_command_bytes, n) == (mode == 2 ? 0 : ADRENO_IB_E_ADDRESS));
+        CHECK(ib_ring_calls == (mode == 2 ? 1u : 0u));
+        CHECK(adreno_resource_list_release(&ib_list, &ibfx_ops) == 0);
+    }
+    /* A7XX CP_SET_MARKER: reject USES_GMEM, MARKER_MODE, and A8XX-only RM8_* markers. */
+    static const uint32_t bad_markers[] = {
+        A8XX_PKT_A6XX_CP_SET_MARKER_0__MODE(A8XX_E_RM6_DIRECT_RENDER) | A8XX_PKT_A6XX_CP_SET_MARKER_0__USES_GMEM(1),
+        A8XX_PKT_A6XX_CP_SET_MARKER_0__MODE(A8XX_E_RM6_DIRECT_RENDER) | A8XX_PKT_A6XX_CP_SET_MARKER_0__MARKER_MODE(1),
+        A8XX_E_RM8_DEPTH_PASS_START,
+    };
+    for (unsigned i = 0; i < sizeof bad_markers / sizeof bad_markers[0]; i++) {
+        ib_setup();
+        ib_standard_fixtures();
+        struct ib_pkg k;
+        memset(&k, 0, sizeof k);
+        pk_pkt7(&k, A8XX_E_CP_SET_MARKER, 1);
+        pk_word(&k, bad_markers[i]);
+        size_t n = pk_serialize(&k, ib_command_bytes);
+        CHECK(ib_standard_list(&ib_list, ib_entries) == 0);
+        CHECK(ib_command(&ib_list, ib_command_bytes, n) == ADRENO_IB_E_PACKET);
+        CHECK(ib_ring_calls == 0);
+        CHECK(adreno_resource_list_release(&ib_list, &ibfx_ops) == 0);
+    }
+#if MONITOR_IB
+    /* A7XX CP_HW_FAULT sticky bit refuses IB before doorbell. */
+    ib_setup();
+    ib_standard_fixtures();
+    cpm.hw_fault = 0x1u;
+    struct ib_pkg p;
+    pk_draw(&p);
+    size_t pn = pk_serialize(&p, ib_command_bytes);
+    CHECK(ib_standard_list(&ib_list, ib_entries) == 0);
+    CHECK(ib_command(&ib_list, ib_command_bytes, pn) == ADRENO_IB_E_STICKY);
+    CHECK(cpm.ibs == 0);
+    CHECK(adreno_resource_list_release(&ib_list, &ibfx_ops) == 0);
+#endif
+#endif
+}
+
 int main(int argc, char **argv)
 {
 #if MONITOR_IB && SNAP_ADRENO_IB_ASYNC
@@ -1011,6 +1205,7 @@ int main(int argc, char **argv)
     if (!dram || !cache || !ib_arena) return 2;
     CHECK(adreno_ib_tables_init(&ib_tables) == 0);
     test_ib_tables(); test_ib_probe(); test_ib_draw(); test_ib_cs_samplers(); test_ib_replies(); test_ib_fail_fast();
+    test_ib_firewall_memcpy_and_a7xx();
     test_fence_ring_wrap();
 #if MONITOR_IB
     test_ib_monitor_states();

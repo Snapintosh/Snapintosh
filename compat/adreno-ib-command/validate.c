@@ -313,6 +313,7 @@ static int memory_copy(struct adreno_ib_work *w, uint32_t at, uint32_t count)
     if (count != 5) return fail(w, ADRENO_IB_E_PACKET, at - 4);
     const uint64_t bytes = (uint64_t)rd32(w->package + at) * 4;
     if (!bytes || target(w, at)) return fail(w, ADRENO_IB_E_PACKET, at);
+    if (bytes > ADRENO_IB_MEMCPY_MAX_BYTES) return fail(w, ADRENO_IB_E_BOUNDS, at);
     const struct field source = {0xffffffffu, 0, 0xffffffffu, ADRENO_IB_HI_BITS_REG64, 2,
                                   KIND(ADRENO_IB_RELOC_RESOURCE), 0};
     const struct field destination = {0xffffffffu, 0, 0xffffffffu, ADRENO_IB_HI_BITS_REG64, 2,
@@ -390,9 +391,15 @@ static int packet7(struct adreno_ib_work *w, uint32_t op, uint32_t at, uint32_t 
                      A8XX_PKT_CP_THREAD_CONTROL_0__SYNC_THREADS__MASK));
         break;
     case A8XX_E_CP_SET_MARKER:
+#if SNAP_ADRENO_A7XX
+        ok = count == 1 && (v == A8XX_PKT_A6XX_CP_SET_MARKER_0__MODE(A8XX_E_RM6_DIRECT_RENDER) ||
+                            v == A8XX_PKT_A6XX_CP_SET_MARKER_0__MODE(A8XX_E_RM6_BLIT2DSCALE) ||
+                            v == A8XX_PKT_A6XX_CP_SET_MARKER_0__MODE(A8XX_E_RM6_COMPUTE));
+#else
         ok = count == 1 && (v == A8XX_PKT_A8XX_CP_SET_MARKER_0__MODE(A8XX_E_RM6_DIRECT_RENDER) ||
                             v == A8XX_PKT_A8XX_CP_SET_MARKER_0__MODE(A8XX_E_RM6_BLIT2DSCALE) ||
                             v == A8XX_PKT_A8XX_CP_SET_MARKER_0__MODE(A8XX_E_RM6_COMPUTE));
+#endif
         break;
     case A8XX_E_CP_SKIP_IB2_ENABLE_GLOBAL: case A8XX_E_CP_SKIP_IB2_ENABLE_LOCAL: case A8XX_E_CP_SET_VISIBILITY_OVERRIDE:
         ok = count == 1 && v <= 1;

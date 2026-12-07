@@ -5,7 +5,25 @@
 #define A8XX_REGS_TABLES 1
 #include "../gpu/adreno-kext/include/AdrenoA8xxRegs.h"
 #include "adreno-ib-command.h"
+#if SNAP_ADRENO_A7XX
+#include "adreno-a7xx-protect-tables.h"
+#define ADRENO_IB_FIREWALL_PROTECT               adreno_a7xx_protect
+#define ADRENO_IB_FIREWALL_PROTECT_COUNT         ADRENO_A7XX_PROTECT_COUNT
+#define ADRENO_IB_FIREWALL_PROTECT_LAST_SPAN_INF ADRENO_A7XX_PROTECT_LAST_SPAN_INF
+#define ADRENO_IB_FIREWALL_PROTECT_REG(w)        ADRENO_A7XX_PROTECT_REG(w)
+#define ADRENO_IB_FIREWALL_PROTECT_LEN(w)        ADRENO_A7XX_PROTECT_LEN(w)
+#define ADRENO_IB_FIREWALL_KNOWN_OFFSETS         930u
+#define ADRENO_IB_FIREWALL_KNOWN_PROTECTED       0u
+#else
 #include "adreno-ib-tables.h"
+#define ADRENO_IB_FIREWALL_PROTECT               adreno_ib_protect
+#define ADRENO_IB_FIREWALL_PROTECT_COUNT         ADRENO_IB_PROTECT_COUNT
+#define ADRENO_IB_FIREWALL_PROTECT_LAST_SPAN_INF ADRENO_IB_PROTECT_LAST_SPAN_INF
+#define ADRENO_IB_FIREWALL_PROTECT_REG(w)        ADRENO_IB_PROTECT_REG(w)
+#define ADRENO_IB_FIREWALL_PROTECT_LEN(w)        ADRENO_IB_PROTECT_LEN(w)
+#define ADRENO_IB_FIREWALL_KNOWN_OFFSETS         ADRENO_IB_KNOWN_OFFSETS
+#define ADRENO_IB_FIREWALL_KNOWN_PROTECTED       ADRENO_IB_KNOWN_PROTECTED
+#endif
 
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error "the kernel-command wire format is little endian and relocation records are read in place"

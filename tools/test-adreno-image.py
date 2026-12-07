@@ -478,6 +478,60 @@ class StoppedStateAudit(unittest.TestCase):
         self.assertEqual(size, 8 * xb.PARAMS_WORDS)
 
 
+class SP11Profile(unittest.TestCase):
+    """Opt-in Surface Pro 11 (X1E80100, Adreno X1-85 a7xx, chip_id 0x43050c01, 2880x1920 OLED) DT & adoption."""
+
+    SP11_BASE = 'j700ap-26A428-xars-uniform-auxkc-adreno-sp11'
+    SP11_QUIET = 'j700ap-26A428-xars-uniform-auxkc-installed-adreno-metal-display-sks-quiet-sp11'
+
+    def tearDown(self):
+        xb.ADRENO_RECORD = None
+        xb.configure_adreno_va_wide(False)
+        xb.configure_guest('j700ap-26A428-sep-preload')
+
+    def test_sp11_base_and_quiet_trees(self):
+        for profile in (self.SP11_BASE, self.SP11_QUIET):
+            with self.subTest(profile=profile):
+                dt = tree(profile)
+                gpu = dt.nodes[adreno.GPU_NODE]
+                self.assertEqual(dt.get(adreno.GPU_NODE, 'compatible'), b'snapintosh,adreno-x2\0')
+                self.assertEqual(struct.unpack('<I', gpu['chip-id'].value)[0], adreno.CHIP_ID_SP11)
+                self.assertEqual(struct.unpack('<I', gpu[adreno.PANEL_WIDTH_PROPERTY].value)[0], 2880)
+                self.assertEqual(struct.unpack('<I', gpu[adreno.PANEL_HEIGHT_PROPERTY].value)[0], 1920)
+                self.assertEqual(struct.unpack('<I', gpu['interrupts'].value)[0], 975)
+                self.assertEqual(gpu['iommu-parent'].value, dt.nodes[adreno.MAPPER_NODE]['AAPL,phandle'].value)
+                ids = {d.path.rsplit('/', 1)[1]: d.device_id for d in dt.dart_devices}
+                self.assertEqual(ids['dart-adreno'], 31)
+                if profile == self.SP11_QUIET:
+                    self.assertEqual(gpu['snapintosh,guest-ib-abi'].value, struct.pack('<I', 1))
+                    slot = dt.nodes[adreno.SLOT_NODE]
+                    self.assertEqual(struct.unpack('<I', slot[adreno.PANEL_WIDTH_PROPERTY].value)[0], 2880)
+                    self.assertEqual(struct.unpack('<I', slot[adreno.PANEL_HEIGHT_PROPERTY].value)[0], 1920)
+                else:
+                    self.assertNotIn(adreno.SLOT_NODE, dt.nodes)
+        # Default A16 profiles stay untouched (no panel properties, chip-id 0x44070041).
+        a16 = tree(FULL)
+        self.assertEqual(struct.unpack('<I', a16.nodes[adreno.GPU_NODE]['chip-id'].value)[0], adreno.CHIP_ID)
+        self.assertNotIn(adreno.PANEL_WIDTH_PROPERTY, a16.nodes[adreno.GPU_NODE])
+        self.assertNotIn(adreno.PANEL_HEIGHT_PROPERTY, a16.nodes[adreno.GPU_NODE])
+
+    def test_sp11_adoption_chip_check(self):
+        sp11_spec = adreno.AdrenoSpec(chip_id=adreno.CHIP_ID_SP11, panel_size=adreno.PANEL_SP11)
+        a16_spec = adreno.AdrenoSpec()
+        sp11_rec = adreno.fixture_record(chip_id=adreno.CHIP_ID_SP11)
+        a16_rec = adreno.fixture_record(chip_id=adreno.CHIP_ID)
+        info = Adoption().info(sp11_rec)
+        self.assertEqual(adreno.load_adoption(sp11_rec, info, chip_id=adreno.CHIP_ID_SP11), sp11_rec)
+        self.assertEqual(len(adreno.params_words(sp11_spec, sp11_rec)), adreno.PARAMS_WORDS)
+        with self.assertRaises(ValueError):
+            adreno.params_words(sp11_spec, a16_rec)
+        with self.assertRaises(ValueError):
+            adreno.params_words(a16_spec, sp11_rec)
+        with self.assertRaises(ValueError):
+            adreno.validate_adoption(adreno.fixture_record(chip_id=0x12345678))
+
+
+
 class Classifier(unittest.TestCase):
     def test_stops(self):
         call = (1, 0, 0, 0, 0, 0)

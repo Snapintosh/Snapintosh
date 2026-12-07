@@ -2241,7 +2241,7 @@ def build_devicetree(path=None, *, include_deferred=False):
     if (GUEST_PROFILE.adreno is not None and GUEST_PROFILE.adreno.display_slot
             and not include_deferred):
         import adreno
-        dt.display_slot = adreno.display_slot(dt)
+        dt.display_slot = adreno.display_slot(dt, GUEST_PROFILE.adreno.panel_size)
     dt.resolved = resolved
     return dt
 
@@ -3472,9 +3472,11 @@ def main():
         configure_adreno_va_wide()
         if args.adreno_adopt:
             ADRENO_RECORD = json.loads(pathlib.Path(args.adreno_adopt).read_text())
-            adreno.validate_adoption(ADRENO_RECORD, ADRENO_VA_WIDE)
+            adreno.validate_adoption(ADRENO_RECORD, ADRENO_VA_WIDE,
+                                     chip_id=GUEST_PROFILE.adreno.chip_id)
         else:
-            ADRENO_RECORD = adreno.fixture_record(wide=ADRENO_VA_WIDE)
+            ADRENO_RECORD = adreno.fixture_record(wide=ADRENO_VA_WIDE,
+                                                  chip_id=GUEST_PROFILE.adreno.chip_id)
             print('adreno    offline build: fixture adoption record (a run needs q1n1\'s)')
     built = build(kernelcache, args.verbose, auxkc=args.auxkc,
                   trust_additions=args.trust_additions, hide_amx=args.hide_amx)

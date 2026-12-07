@@ -8,6 +8,17 @@
 #include "adreno-fill.h"                        /* ADRENO_GUEST_FILL32, a ring user refused while in flight */
 #endif
 
+#if SNAP_ADRENO_A7XX
+/* compat/adreno.h reads these by physical address; verify against a6xx.xml A7XX offsets (Boot 41 live). */
+_Static_assert(ADRENO_RBBM_STATUS == ADRENO_PA + 4 * 0x0210u, "A7XX RBBM_STATUS");
+_Static_assert(ADRENO_RBBM_INT_0_STATUS == ADRENO_PA + 4 * 0x0201u, "A7XX RBBM_INT_0_STATUS");
+_Static_assert(ADRENO_CP_RB_CNTL == ADRENO_PA + 4 * 0x0802u, "A7XX CP_RB_CNTL");
+_Static_assert(ADRENO_CP_RB_RPTR == ADRENO_PA + 4 * 0x0806u, "A7XX CP_RB_RPTR");
+_Static_assert(ADRENO_CP_RB_WPTR == ADRENO_PA + 4 * 0x0807u, "A7XX CP_RB_WPTR");
+_Static_assert(ADRENO_CP_SQE_CNTL == ADRENO_PA + 4 * 0x0808u, "A7XX CP_SQE_CNTL");
+_Static_assert(ADRENO_CP_HW_FAULT == ADRENO_PA + 4 * 0x0821u, "A7XX CP_HW_FAULT");
+_Static_assert(ADRENO_CP_INTERRUPT_STATUS_GLOBAL == ADRENO_PA + 4 * 0x0823u, "A7XX CP_INTERRUPT_STATUS");
+#else
 /* compat/adreno.h reads these by physical address; each must be the generated A8XX offset. */
 _Static_assert(ADRENO_RBBM_STATUS == ADRENO_PA + 4 * A8XX_REG_RBBM_STATUS, "RBBM_STATUS");
 _Static_assert(ADRENO_RBBM_INT_0_STATUS == ADRENO_PA + 4 * A8XX_REG_RBBM_INT_0_STATUS, "RBBM_INT_0_STATUS");
@@ -17,6 +28,7 @@ _Static_assert(ADRENO_CP_RB_WPTR == ADRENO_PA + 4 * A8XX_REG_CP_RB_WPTR, "CP_RB_
 _Static_assert(ADRENO_CP_SQE_CNTL == ADRENO_PA + 4 * A8XX_REG_CP_SQE_CNTL, "CP_SQE_CNTL");
 _Static_assert(ADRENO_CP_INTERRUPT_STATUS_GLOBAL == ADRENO_PA + 4 * A8XX_REG_CP_INTERRUPT_STATUS_GLOBAL,
                "CP_INTERRUPT_STATUS_GLOBAL");
+#endif
 _Static_assert(ADRENO_CP_RB_CNTL_BUFSZ == A8XX_FIELDS_AXXX_CP_RB_CNTL__BUFSZ__MASK, "CP_RB_CNTL BUFSZ");
 _Static_assert(ADRENO_RING_NOP_MAX == A8XX_PKT7_COUNT_MASK && A8XX_E_CP_NOP == 0x10u, "compat/adreno.c pkt7_nop");
 _Static_assert(ADRENO_IB_MAX_DWORDS <= A8XX_PKT_A5XX_CP_INDIRECT_BUFFER_2__IB_SIZE__MASK, "IB_SIZE field");
@@ -90,6 +102,13 @@ unsigned adreno_ib_ring_words(uint32_t w[ADRENO_IB_RING_WORDS], uint64_t ib_va, 
     return n;
 }
 
+#if SNAP_ADRENO_A7XX
+#define IB_CP_FAULT(o) ((RD(o, ADRENO_CP_INTERRUPT_STATUS_GLOBAL) & ADRENO_IB_CP_GLOBAL_FAULTS) || \
+                        RD(o, ADRENO_CP_HW_FAULT))
+#else
+#define IB_CP_FAULT(o) (RD(o, ADRENO_CP_INTERRUPT_STATUS_GLOBAL) & ADRENO_IB_CP_GLOBAL_FAULTS)
+#endif
+
 static uint64_t leaf_pa(uint64_t d) { return (d & 0x3ffffffc00UL) << 4; }
 
 #if SNAP_ADRENO_IB_ASYNC
@@ -134,7 +153,7 @@ static int ib_ring(const struct adreno_ops *o, const struct adreno_params *p, st
         at += chunk;
     }
     e = ADRENO_E_CX;
-    if (!(RD(o, ADRENO_CX_CFG_GDSCR) & (1u << 16))) return e;
+    if (!(RD(o, ADRENO_CX_CFG_GDSCR) & ADRENO_CX_ON_MASK)) return e;
     e = ADRENO_E_GX;
     if (RD(o, ADRENO_GMU_PWR_CLK_STATUS) & 3u) return e;
     e = ADRENO_E_HALT;
@@ -155,8 +174,7 @@ static int ib_ring(const struct adreno_ops *o, const struct adreno_params *p, st
     e = ADRENO_IB_E_BUSY;
     if (RD(o, ADRENO_RBBM_STATUS) & ~ADRENO_IB_RBBM_IDLE_IGNORE) return e;
     e = ADRENO_IB_E_STICKY;
-    if ((RD(o, ADRENO_RBBM_INT_0_STATUS) & ADRENO_IB_RBBM_INT_ERRORS) ||
-        (RD(o, ADRENO_CP_INTERRUPT_STATUS_GLOBAL) & ADRENO_IB_CP_GLOBAL_FAULTS)) return e;
+    if ((RD(o, ADRENO_RBBM_INT_0_STATUS) & ADRENO_IB_RBBM_INT_ERRORS) || IB_CP_FAULT(o)) return e;
     for (uint64_t at = va; at < va + bytes;) {
         uint64_t offset = at & 0x3fff, chunk = 0x4000 - offset;
         if (chunk > va + bytes - at) chunk = va + bytes - at;
@@ -196,7 +214,7 @@ static int ib_pass(const struct adreno_ops *o, const struct adreno_params *p, co
 static int ib_retired(const struct adreno_ops *o)
 {
     if ((RD(o, ADRENO_RBBM_INT_0_STATUS) & ADRENO_IB_RBBM_INT_ERRORS) ||
-        (RD(o, ADRENO_CP_INTERRUPT_STATUS_GLOBAL) & ADRENO_IB_CP_GLOBAL_FAULTS) ||
+        IB_CP_FAULT(o) ||
         (RD(o, ADRENO_CB0 + ADRENO_CB_FSR) & ADRENO_CB_FSR_FAULT) || RD(o, ADRENO_SMMU_SGFSR))
         return ADRENO_IB_E_GPU_ERROR;
     return 0;
@@ -267,7 +285,7 @@ static int flight_pass(const struct adreno_ops *o, const struct adreno_params *p
     if (*ticks > ADRENO_IB_SOFT_TICKS(o->hz)) {
         if (!(f->active & ADRENO_IB_FLIGHT_OVERDUE)) { f->active |= ADRENO_IB_FLIGHT_OVERDUE; f->reserved[0]++; }
         if (before >= 2 && ((RD(o, ADRENO_RBBM_INT_0_STATUS) & ADRENO_IB_RBBM_INT_ERRORS) ||
-                            (RD(o, ADRENO_CP_INTERRUPT_STATUS_GLOBAL) & ADRENO_IB_CP_GLOBAL_FAULTS))) {
+                            IB_CP_FAULT(o))) {
             f->reserved[1]++;
             return ib_finish(s, f, ADRENO_IB_E_UNCERTAIN, *ticks);
         }
@@ -402,7 +420,7 @@ int adreno_ib_flight_refuse(struct adreno_state *s, struct adreno_ib_flight *f, 
 static int flight_pass_powered(const struct adreno_ops *o, const struct adreno_params *p, struct adreno_state *s,
                                struct adreno_ib_flight *f, uint64_t *ticks)
 {
-    if (!(RD(o, ADRENO_CX_CFG_GDSCR) & (1u << 16))) {
+    if (!(RD(o, ADRENO_CX_CFG_GDSCR) & ADRENO_CX_ON_MASK)) {
         *ticks = NOW(o) - f->start;
         return ib_finish(s, f, ADRENO_IB_E_UNCERTAIN, *ticks);
     }
@@ -456,9 +474,15 @@ static void ib_invalidate(const struct adreno_ops *o, uint64_t pa, uint64_t size
 #else
 #define INVALIDATE(o, pa, size) ((o)->invalidate ? (o)->invalidate((o)->ctx, (pa), (size)) : (void)0)
 #endif
+#if SNAP_ADRENO_A7XX
+_Static_assert(ADRENO_RBBM_INT_CLEAR_CMD == ADRENO_PA + 4 * 0x037u && ADRENO_RBBM_SW_RESET_CMD == ADRENO_PA + 4 * 0x043u &&
+               ADRENO_GBIF_HALT == ADRENO_PA + 4 * 0x3c45u && ADRENO_GBIF_HALT_ACK == ADRENO_PA + 4 * 0x3c46u &&
+               ADRENO_GBIF_HALT_ACK < ADRENO_PASS0_END, "A7XX reset registers: a6xx.xml offsets, inside passthrough");
+#else
 _Static_assert(ADRENO_RBBM_INT_CLEAR_CMD == ADRENO_PA + 4 * 0x061u && ADRENO_RBBM_SW_RESET_CMD == ADRENO_PA + 4 * 0x073u &&
                ADRENO_GBIF_HALT == ADRENO_PA + 4 * 0x3c45u && ADRENO_GBIF_HALT_ACK == ADRENO_PA + 4 * 0x3c46u &&
                ADRENO_GBIF_HALT_ACK < ADRENO_PASS0_END, "reset registers: a6xx.xml offsets, inside the passthrough");
+#endif
 _Static_assert(sizeof adreno_recover_me_init / sizeof adreno_recover_me_init[0] == 10, "q1n1 C4: 10 words");
 _Static_assert(ADRENO_RECOVER_TABLE_PROTECT_GLOBAL == 52, "the 52 CP_PROTECT_GLOBAL entries are replayed (R9)");
 _Static_assert(ADRENO_IB_RING_WORDS < 0x2000 / 2, "the ring holds the recovery's words with room to spare");
@@ -480,7 +504,7 @@ static int recover_table_ok(const struct adreno_recover_op *t, unsigned n)
 #define TABLE_N(t) ((unsigned)(sizeof(t) / sizeof((t)[0])))
 static int recover_power(const struct adreno_ops *o)
 {
-    return (RD(o, ADRENO_CX_CFG_GDSCR) & (1u << 16)) && !(RD(o, ADRENO_GMU_PWR_CLK_STATUS) & 3u);
+    return (RD(o, ADRENO_CX_CFG_GDSCR) & ADRENO_CX_ON_MASK) && !(RD(o, ADRENO_GMU_PWR_CLK_STATUS) & 3u);
 }
 static int recover_cb0(const struct adreno_ops *o, const struct adreno_params *p)
 {
@@ -496,7 +520,7 @@ static int recover_faults(const struct adreno_ops *o)
 static int recover_errors(const struct adreno_ops *o)
 {
     return (RD(o, ADRENO_RBBM_INT_0_STATUS) & ADRENO_IB_RBBM_INT_ERRORS) ||
-           (RD(o, ADRENO_CP_INTERRUPT_STATUS_GLOBAL) & ADRENO_IB_CP_GLOBAL_FAULTS);
+           IB_CP_FAULT(o);
 }
 static int recover_wait(const struct adreno_ops *o, uint64_t pa, uint32_t mask, uint32_t want, uint64_t ticks)
 {
@@ -572,7 +596,7 @@ void adreno_recover_init(const struct adreno_ops *o, const struct adreno_params 
     const uint64_t sqe = p ? p->ring_pa - ADRENO_RECOVER_SQE_BELOW_RING : 0;
     if (!o || !p || !s || (s->status & (ADRENO_S_ADOPTED | ADRENO_S_ATTACHED)) != (ADRENO_S_ADOPTED | ADRENO_S_ATTACHED) ||
         p->ring_pa < p->arena_base + ADRENO_RECOVER_SQE_BELOW_RING || sqe < p->arena_base ||
-        sqe + ADRENO_RECOVER_SQE_BYTES > p->ring_pa || !(RD(o, ADRENO_CX_CFG_GDSCR) & (1u << 16)) ||
+        sqe + ADRENO_RECOVER_SQE_BYTES > p->ring_pa || !(RD(o, ADRENO_CX_CFG_GDSCR) & ADRENO_CX_ON_MASK) ||
         (p->fence_pa & 0xfff) != ADRENO_IB_BR_FENCE_OFF ||
         !recover_table_ok(adreno_recover_hw_init, TABLE_N(adreno_recover_hw_init)) ||
         !recover_table_ok(adreno_recover_sqe_start, TABLE_N(adreno_recover_sqe_start)) ||
@@ -610,7 +634,7 @@ int adreno_recover(const struct adreno_ops *o, const struct adreno_params *p, st
     rs->attempts++;
     rs->last_cause = (uint64_t)cause;
     for (unsigned i = 0; i < 8; i++) rs->snap[i] = 0;
-    if (RD(o, ADRENO_CX_CFG_GDSCR) & (1u << 16)) {
+    if (RD(o, ADRENO_CX_CFG_GDSCR) & ADRENO_CX_ON_MASK) {
         rs->snap[5] = RD(o, ADRENO_CB0 + ADRENO_CB_FSR);
         rs->snap[6] = RD(o, ADRENO_SMMU_SGFSR);
         if (!(RD(o, ADRENO_GMU_PWR_CLK_STATUS) & 3u)) {
@@ -722,7 +746,7 @@ int adreno_recover_final(const struct adreno_ops *o, const struct adreno_params 
     if (!rs || rs->level < 2 || rs->dead || (e != ADRENO_IB_E_UNCERTAIN && e != ADRENO_IB_E_GPU_ERROR)) return e;
     int cause = ADRENO_RECOVER_UNCERTAIN, fault = 0;
     if (e == ADRENO_IB_E_GPU_ERROR) cause = ADRENO_RECOVER_GPU_ERROR;
-    if (RD(o, ADRENO_CX_CFG_GDSCR) & (1u << 16)) {
+    if (RD(o, ADRENO_CX_CFG_GDSCR) & ADRENO_CX_ON_MASK) {
         fault = recover_faults(o);
         if (fault) cause = ADRENO_RECOVER_FAULT;
         else if (cause != ADRENO_RECOVER_GPU_ERROR && !(RD(o, ADRENO_GMU_PWR_CLK_STATUS) & 3u) && recover_errors(o))
@@ -847,7 +871,7 @@ int adreno_guest_ib(const struct adreno_ops *o, const struct adreno_params *p, s
     }
     /* Power, bus and SMMU as FILL32, then the ring, then what only an IB needs: an idle, error-free GPU. */
     e = ADRENO_E_CX;
-    if (!(RD(o, ADRENO_CX_CFG_GDSCR) & (1u << 16))) goto out;
+    if (!(RD(o, ADRENO_CX_CFG_GDSCR) & ADRENO_CX_ON_MASK)) goto out;
     e = ADRENO_E_GX;
     if (RD(o, ADRENO_GMU_PWR_CLK_STATUS) & 3u) goto out;
     e = ADRENO_E_HALT;
@@ -868,8 +892,7 @@ int adreno_guest_ib(const struct adreno_ops *o, const struct adreno_params *p, s
     e = ADRENO_IB_E_BUSY;                                /* q1n1 p67_ready: idle but the CPU's own access */
     if (RD(o, ADRENO_RBBM_STATUS) & ~ADRENO_IB_RBBM_IDLE_IGNORE) goto out;
     e = ADRENO_IB_E_STICKY;                              /* q1n1 interrupt_faults: nothing clears these */
-    if ((RD(o, ADRENO_RBBM_INT_0_STATUS) & ADRENO_IB_RBBM_INT_ERRORS) ||
-        (RD(o, ADRENO_CP_INTERRUPT_STATUS_GLOBAL) & ADRENO_IB_CP_GLOBAL_FAULTS)) goto out;
+    if ((RD(o, ADRENO_RBBM_INT_0_STATUS) & ADRENO_IB_RBBM_INT_ERRORS) || IB_CP_FAULT(o)) goto out;
 
     /* Nothing refused. The kext wrote the package through its cacheable mapping and neither the CP's fetch
      * nor the GPU's reads snoop (Stage 3 non-coherent attributes): every package byte goes to PoC. */
@@ -911,7 +934,7 @@ int adreno_guest_ib(const struct adreno_ops *o, const struct adreno_params *p, s
     /* Retired and idle. An error the IB raised makes its output invalid; the GPU needs recovery. */
     e = ADRENO_IB_E_GPU_ERROR;
     if ((RD(o, ADRENO_RBBM_INT_0_STATUS) & ADRENO_IB_RBBM_INT_ERRORS) ||
-        (RD(o, ADRENO_CP_INTERRUPT_STATUS_GLOBAL) & ADRENO_IB_CP_GLOBAL_FAULTS) ||
+        IB_CP_FAULT(o) ||
         (RD(o, ADRENO_CB0 + ADRENO_CB_FSR) & ADRENO_CB_FSR_FAULT) || RD(o, ADRENO_SMMU_SGFSR)) goto out;
     s->ib_dwords += dwords;
     e = 0;
