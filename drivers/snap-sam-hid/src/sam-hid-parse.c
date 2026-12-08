@@ -132,9 +132,9 @@ int sam_ptp_decode(struct sam_ptp_state *st, const uint8_t *report, size_t len,
             int32_t dmx = mx - st->prev_x;
             int32_t dmy = my - st->prev_y;
             if (dmx > -400 && dmx < 400 && dmy > -400 && dmy < 400 && (dmx != 0 || dmy != 0)) {
-                /* 16.16 fixed-point scroll ticks: ~14 pad units per scroll tick. */
-                int32_t v_fixed = (dmy * 65536) / 14;
-                int32_t h_fixed = (dmx * 65536) / 14;
+                /* 16.16 fixed-point scroll ticks: ~10 pad units per scroll tick for smooth trackpad scrolling. */
+                int32_t v_fixed = (dmy * 65536) / 10;
+                int32_t h_fixed = (dmx * 65536) / 10;
                 if (scroll_emit)
                     scroll_emit(ctx, v_fixed, h_fixed);
             }

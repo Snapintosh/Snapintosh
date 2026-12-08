@@ -174,6 +174,7 @@ private:
     bool fHaveBst = false;
     uint8_t fBatPresent = 1;
     uint8_t fAcOnline = 0;
+    bool fPtpConfirmed = false;
     uint32_t fPollTicks = 0;
     struct sam_parser fParser;
     uint8_t fParserBuf[1024];
@@ -341,7 +342,8 @@ void SnapSAMPointer::handleReport(const uint8_t *data, size_t len)
     if (!sam_ptp_decode(&fPtp, data, len, emit, emitScroll, this))
         sam_ptr_decode(data, len, emit, this);
     if (fReports == 1 || (fReports % 200) == 0)
-        IOLog(LOG_PREFIX "pointer reports=%u scrolls=%u mode=%u\n", fReports, fScrolls, fPtp.mode);
+        IOLog(LOG_PREFIX "pointer reports=%u scrolls=%u mode=%u rid=0x%02x len=%zu\n",
+              fReports, fScrolls, fPtp.mode, len ? (unsigned)data[0] : 0u, len);
 }
 
 /* ---- SnapSAMHIDBus ---- */
@@ -473,6 +475,12 @@ void SnapSAMHIDBus::drainAndParse()
                             fKeyboard->handleReport(data, dlen);
                         else if (cmd.iid == 3u && fPointer)
                             fPointer->handleReport(data, dlen);
+                    } else if (cmd.tc == kTcHid && cmd.iid == 3u && cmd.cid == 0x02u && dlen >= 2u && data[0] == 0x84u) {
+                        bool isPtp = (data[1] == 0x03u);
+                        if (isPtp && !fPtpConfirmed) {
+                            fPtpConfirmed = true;
+                            IOLog(LOG_PREFIX "touchpad PTP mode confirmed (0x84=0x%02x)\n", (unsigned)data[1]);
+                        }
                     } else if (cmd.tc == kTcBat && cmd.iid == 1u && fBattery) {
                         bool updated = false;
                         if (cmd.cid == 0x01u)
@@ -499,11 +507,25 @@ void SnapSAMHIDBus::drainAndParse()
 
 void SnapSAMHIDBus::pollBattery()
 {
+    if (!fPtpConfirmed) {
+        const uint8_t ptp_mode[2]   = {0x84u, 0x03u};
+        const uint8_t ptp_switch[2] = {0x85u, 0x03u};
+        const uint8_t get_mode[1]   = {0x84u};
+        sendCommand(kTcHid, kTidKip, 3u, 0x03u, ptp_mode, sizeof(ptp_mode));
+        IOSleep(10); drainAndParse();
+        sendCommand(kTcHid, kTidKip, 3u, 0x03u, ptp_switch, sizeof(ptp_switch));
+        IOSleep(10); drainAndParse();
+        sendCommand(kTcHid, kTidKip, 3u, 0x02u, get_mode, sizeof(get_mode));
+        IOSleep(10); drainAndParse();
+    }
     if (!fHaveBix) {
         sendCommand(kTcBat, kTidSam, 1u, 0x01u, nullptr, 0); /* _STA */
+        IOSleep(8); drainAndParse();
         sendCommand(kTcBat, kTidSam, 1u, 0x02u, nullptr, 0); /* _BIX */
+        IOSleep(8); drainAndParse();
     }
     sendCommand(kTcBat, kTidSam, 1u, 0x03u, nullptr, 0);     /* _BST */
+    IOSleep(8); drainAndParse();
     sendCommand(kTcBat, kTidSam, 1u, 0x0Du, nullptr, 0);     /* _PSR (AC adapter) */
 }
 
@@ -560,18 +582,16 @@ bool SnapSAMHIDBus::start(IOService *provider)
             fBattery->registerService();
     }
 
-    /* Query SAM firmware version, battery state, enable Type Cover HID events, and switch
-     * touchpad (iid=3, 0x045E:0x0C8D) into Windows Precision Touchpad multi-touch mode
-     * (SET_FEATURE cid=0x03: Report 0x84 InputMode=3, Report 0x85 Surface+ButtonSwitch=3). */
+    /* Query SAM firmware version, enable Type Cover HID events, switch touchpad (iid=3)
+     * into Windows Precision Touchpad multi-touch mode with ACK pacing, and poll battery. */
     sendCommand(kTcSam, kTidSam, 0u, 0x13u, nullptr, 0);
+    IOSleep(10); drainAndParse();
     const uint8_t ev_kbd[5] = {kTcHid, 0u, kTcHid, 0u, 1u};
     const uint8_t ev_tpd[5] = {kTcHid, 0u, kTcHid, 0u, 3u};
     sendCommand(kTcReg, kTidKip, 0u, 0x01u, ev_kbd, sizeof(ev_kbd));
+    IOSleep(10); drainAndParse();
     sendCommand(kTcReg, kTidKip, 0u, 0x01u, ev_tpd, sizeof(ev_tpd));
-    const uint8_t ptp_mode[2]   = {0x84u, 0x03u};
-    const uint8_t ptp_switch[2] = {0x85u, 0x03u};
-    sendCommand(kTcHid, kTidKip, 3u, 0x03u, ptp_mode, sizeof(ptp_mode));
-    sendCommand(kTcHid, kTidKip, 3u, 0x03u, ptp_switch, sizeof(ptp_switch));
+    IOSleep(10); drainAndParse();
     pollBattery();
 
     registerService();
