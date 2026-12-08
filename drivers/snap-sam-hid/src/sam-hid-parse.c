@@ -87,6 +87,94 @@ int sam_ptr_decode(const uint8_t *report, size_t len, sam_ptr_emit_fn emit, void
     return 1;
 }
 
+static uint16_t le16_at(const uint8_t *p, size_t off)
+{
+    return (uint16_t)((uint16_t)p[off] | ((uint16_t)p[off + 1u] << 8));
+}
+
+int sam_ptp_decode(struct sam_ptp_state *st, const uint8_t *report, size_t len,
+                   sam_ptr_emit_fn ptr_emit, sam_scroll_emit_fn scroll_emit, void *ctx)
+{
+    if (!st || !report || len < 15u || report[0] != 0x81u)
+        return 0;
+
+    uint8_t contact_count = report[13] & 0x7Fu;
+    /* Hybrid continuation packet (extra fingers 3..5): ignore to avoid double-counting. */
+    if (contact_count == 0u)
+        return 1;
+
+    uint8_t f0 = report[1];
+    uint8_t conf0 = f0 & 1u, tip0 = (f0 >> 1) & 1u, id0 = (f0 >> 2) & 0x3Fu;
+    int32_t x0 = (int32_t)le16_at(report, 2u);
+    int32_t y0 = (int32_t)le16_at(report, 4u);
+
+    uint8_t f1 = report[6];
+    uint8_t conf1 = f1 & 1u, tip1 = (f1 >> 1) & 1u;
+    int32_t x1 = (int32_t)le16_at(report, 7u);
+    int32_t y1 = (int32_t)le16_at(report, 9u);
+
+    uint8_t phys_btn = report[14] & 0x07u;
+    uint8_t active0 = (tip0 && conf0) ? 1u : 0u;
+    uint8_t active1 = (tip1 && conf1) ? 1u : 0u;
+    uint8_t active = active0 + active1;
+
+    if (active >= 2u || (contact_count >= 2u && active0 && active1)) {
+        int32_t mx = (x0 + x1) / 2;
+        int32_t my = (y0 + y1) / 2;
+        /* Physical click with 2 fingers down -> secondary (right) click. */
+        uint32_t out_btn = (phys_btn & 1u) ? 2u : (uint32_t)(phys_btn & 0x06u);
+        if (out_btn != st->prev_buttons) {
+            if (ptr_emit)
+                ptr_emit(ctx, 0, 0, out_btn);
+            st->prev_buttons = (uint8_t)out_btn;
+        }
+        if (st->mode == 2u) {
+            int32_t dmx = mx - st->prev_x;
+            int32_t dmy = my - st->prev_y;
+            if (dmx > -400 && dmx < 400 && dmy > -400 && dmy < 400 && (dmx != 0 || dmy != 0)) {
+                /* 16.16 fixed-point scroll ticks: ~14 pad units per scroll tick. */
+                int32_t v_fixed = (dmy * 65536) / 14;
+                int32_t h_fixed = (dmx * 65536) / 14;
+                if (scroll_emit)
+                    scroll_emit(ctx, v_fixed, h_fixed);
+            }
+        }
+        st->mode = 2u;
+        st->prev_x = mx;
+        st->prev_y = my;
+    } else if (active == 1u) {
+        int32_t cx = active0 ? x0 : x1;
+        int32_t cy = active0 ? y0 : y1;
+        uint8_t cid = active0 ? id0 : ((f1 >> 2) & 0x3Fu);
+        int32_t dx = 0, dy = 0;
+        if (st->mode == 1u && cid == st->prev_id0) {
+            int32_t raw_dx = cx - st->prev_x;
+            int32_t raw_dy = cy - st->prev_y;
+            if (raw_dx > -400 && raw_dx < 400 && raw_dy > -400 && raw_dy < 400) {
+                dx = (raw_dx * 5) / 4;
+                dy = (raw_dy * 5) / 4;
+            }
+        }
+        if (dx != 0 || dy != 0 || phys_btn != st->prev_buttons) {
+            if (ptr_emit)
+                ptr_emit(ctx, dx, dy, phys_btn);
+            st->prev_buttons = phys_btn;
+        }
+        st->mode = 1u;
+        st->prev_id0 = cid;
+        st->prev_x = cx;
+        st->prev_y = cy;
+    } else {
+        st->mode = 0u;
+        if (phys_btn != st->prev_buttons) {
+            if (ptr_emit)
+                ptr_emit(ctx, 0, 0, phys_btn);
+            st->prev_buttons = phys_btn;
+        }
+    }
+    return 1;
+}
+
 static uint32_t le32_at(const uint8_t *p, size_t off)
 {
     return (uint32_t)p[off] | ((uint32_t)p[off + 1u] << 8) |

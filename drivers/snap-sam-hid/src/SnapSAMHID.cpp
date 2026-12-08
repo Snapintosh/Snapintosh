@@ -128,9 +128,11 @@ public:
     void handleReport(const uint8_t *data, size_t len);
 private:
     static void emit(void *ctx, int32_t dx, int32_t dy, uint32_t buttons);
+    static void emitScroll(void *ctx, int32_t axis1_fixed, int32_t axis2_fixed);
     SnapSAMHIDBus *fBus = nullptr;
+    struct sam_ptp_state fPtp;
     uint64_t fNow = 0;
-    uint32_t fReports = 0;
+    uint32_t fReports = 0, fScrolls = 0;
 };
 
 class SnapSAMBattery : public IOPMPowerSource {
@@ -305,6 +307,7 @@ bool SnapSAMPointer::initWithBus(SnapSAMHIDBus *bus)
     props->release();
     if (!ok) return false;
     fBus = bus;
+    bzero(&fPtp, sizeof(fPtp));
     return true;
 }
 
@@ -324,13 +327,21 @@ void SnapSAMPointer::emit(void *ctx, int32_t dx, int32_t dy, uint32_t buttons)
     self->dispatchRelativePointerEvent(self->fNow, dx, dy, buttons);
 }
 
+void SnapSAMPointer::emitScroll(void *ctx, int32_t axis1_fixed, int32_t axis2_fixed)
+{
+    auto *self = static_cast<SnapSAMPointer *>(ctx);
+    self->fScrolls++;
+    self->dispatchScrollWheelEventWithFixed(self->fNow, (IOFixed)axis1_fixed, (IOFixed)axis2_fixed, 0);
+}
+
 void SnapSAMPointer::handleReport(const uint8_t *data, size_t len)
 {
     clock_get_uptime(&fNow);
     fReports++;
-    sam_ptr_decode(data, len, emit, this);
+    if (!sam_ptp_decode(&fPtp, data, len, emit, emitScroll, this))
+        sam_ptr_decode(data, len, emit, this);
     if (fReports == 1 || (fReports % 200) == 0)
-        IOLog(LOG_PREFIX "pointer reports=%u\n", fReports);
+        IOLog(LOG_PREFIX "pointer reports=%u scrolls=%u mode=%u\n", fReports, fScrolls, fPtp.mode);
 }
 
 /* ---- SnapSAMHIDBus ---- */
@@ -472,10 +483,9 @@ void SnapSAMHIDBus::drainAndParse()
                             updated = (fHaveBst = (sam_bat_decode_bst(data, dlen, &fBst) != 0));
                         else if (cmd.cid == 0x0Du)
                             updated = sam_bat_decode_psr(data, dlen, &fAcOnline) != 0;
-                        if (updated && (fHaveBix || fHaveBst)) {
+                        if (updated && fHaveBix && fHaveBst) {
                             struct sam_bat_iokit st;
-                            sam_bat_compute_iokit(&fBix, fHaveBix ? 1 : 0,
-                                                  &fBst, fHaveBst ? 1 : 0,
+                            sam_bat_compute_iokit(&fBix, 1, &fBst, 1,
                                                   fBatPresent, fAcOnline, &st);
                             fBattery->applyState(&st);
                         }
@@ -550,12 +560,18 @@ bool SnapSAMHIDBus::start(IOService *provider)
             fBattery->registerService();
     }
 
-    /* Query SAM firmware version, battery state, and enable Type Cover HID events. */
+    /* Query SAM firmware version, battery state, enable Type Cover HID events, and switch
+     * touchpad (iid=3, 0x045E:0x0C8D) into Windows Precision Touchpad multi-touch mode
+     * (SET_FEATURE cid=0x03: Report 0x84 InputMode=3, Report 0x85 Surface+ButtonSwitch=3). */
     sendCommand(kTcSam, kTidSam, 0u, 0x13u, nullptr, 0);
     const uint8_t ev_kbd[5] = {kTcHid, 0u, kTcHid, 0u, 1u};
     const uint8_t ev_tpd[5] = {kTcHid, 0u, kTcHid, 0u, 3u};
     sendCommand(kTcReg, kTidKip, 0u, 0x01u, ev_kbd, sizeof(ev_kbd));
     sendCommand(kTcReg, kTidKip, 0u, 0x01u, ev_tpd, sizeof(ev_tpd));
+    const uint8_t ptp_mode[2]   = {0x84u, 0x03u};
+    const uint8_t ptp_switch[2] = {0x85u, 0x03u};
+    sendCommand(kTcHid, kTidKip, 3u, 0x03u, ptp_mode, sizeof(ptp_mode));
+    sendCommand(kTcHid, kTidKip, 3u, 0x03u, ptp_switch, sizeof(ptp_switch));
     pollBattery();
 
     registerService();

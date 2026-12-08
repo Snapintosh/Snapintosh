@@ -30,6 +30,25 @@ void sam_kbd_release_all(struct sam_kbd_state *st, sam_kbd_emit_fn emit, void *c
  * Returns 1 if emitted, 0 if ignored. */
 int sam_ptr_decode(const uint8_t *report, size_t len, sam_ptr_emit_fn emit, void *ctx);
 
+/* ---- Surface Pro 11 Precision Touchpad (PTP, Report ID 0x81, 19 bytes) ---- */
+typedef void (*sam_scroll_emit_fn)(void *ctx, int32_t axis1_fixed, int32_t axis2_fixed);
+
+struct sam_ptp_state {
+    uint8_t  mode;          /* 0=none, 1=one-finger cursor, 2=two-finger scroll */
+    uint8_t  prev_id0;
+    uint8_t  prev_buttons;
+    uint8_t  pad;
+    int32_t  prev_x;
+    int32_t  prev_y;
+};
+
+/* Decode one SAM PTP touchpad input report (Report ID 0x81, 19 bytes: 2 finger slots
+ * [conf:1, tip:1, cid:6, x:u16, y:u16], scan_time:u16, contact_count:u8, buttons:u8, ...).
+ * 1 finger -> relative cursor movement; 2 fingers -> 16.16 fixed-point scroll + right-click.
+ * Returns 1 if handled (Report ID 0x81), 0 if not a PTP report. */
+int sam_ptp_decode(struct sam_ptp_state *st, const uint8_t *report, size_t len,
+                   sam_ptr_emit_fn ptr_emit, sam_scroll_emit_fn scroll_emit, void *ctx);
+
 /* ---- Surface SAM Battery (TC=0x02, IID=0x01) decoders ---- */
 #define SAM_BAT_UNKNOWN 0xFFFFFFFFu
 
