@@ -62,6 +62,10 @@ KEYBOARD = Device(F_KEYBOARD, '/device-tree/arm-io/i2c-hid-kbd', 0x0088C000, 0x1
 TOUCHPAD = Device(F_TOUCHPAD, '/device-tree/arm-io/i2c-hid-tpd', 0x00B80000, 0x15, 1, 0x2808, 0x0219,
                   'ASUS Zenbook A16 Touchpad',
                   'TCPD/ASUF1209 on I2C1 (firmware selection gen57); controller and descriptors unread')
+SAM_SP11 = Device(F_KEYBOARD, '/device-tree/arm-io/sam-uart-hid', 0x00B88000, 0, 0, 0x045E, 0x0C8B,
+                  'Surface Pro 11 Type Cover SAM',
+                  'SP11 DSDT UAR3 (QUP_0_SE_2) SAM UART2 4 Mbaud; fw 27.201.139 + kbd/tpd live verified')
+SAM_MATCH = 'snapintosh,geni-sam-uart'
 DEVICES = (KEYBOARD, TOUCHPAD)
 
 
@@ -71,9 +75,13 @@ class I2CInputSpec:
     touchpad: bool = False
     poll_us: int = 8000
     irq_policy: int = IRQ_POLICY_MASKED
+    sam_sp11: bool = False
 
     def __post_init__(self):
-        if not (self.keyboard or self.touchpad):
+        if self.sam_sp11:
+            if not self.keyboard or self.touchpad:
+                raise ValueError('sam_sp11 uses the single SAM UART2 slot (keyboard=True, touchpad=False)')
+        elif not (self.keyboard or self.touchpad):
             raise ValueError('i2c_input enables no device')
         if not 1000 <= self.poll_us <= 100000:
             raise ValueError('poll period outside the kext\'s 1..100 ms')
@@ -87,6 +95,8 @@ class I2CInputSpec:
                              'survey and descriptors on a stopped run, then set TOUCHPAD_QUALIFIED')
 
     def devices(self):
+        if self.sam_sp11:
+            return (SAM_SP11,)
         return tuple(d for d in DEVICES if (d is KEYBOARD and self.keyboard) or
                      (d is TOUCHPAD and self.touchpad))
 
@@ -97,6 +107,9 @@ class I2CInputSpec:
 def stage2_ranges(spec):
     """The monitor's passthrough, as probes/xnuboot.stage2_ranges lists ranges."""
     spec.require_qualified()
+    if spec.sam_sp11:
+        return [(SAM_SP11.pa, SAM_SP11.pa + PAGE, 'rw',
+                 f'{SAM_SP11.node.rsplit("/", 1)[1]} GENI UART page (Device-nGnRE)')]
     return [(d.pa, d.pa + PAGE, 'rw', f'{d.node.rsplit("/", 1)[1]} GENI I2C page (Device-nGnRE)')
             for d in spec.devices()]
 
@@ -104,6 +117,8 @@ def stage2_ranges(spec):
 def params_words(spec):
     """struct i2c_input_params, in field order."""
     spec.require_qualified()
+    if spec.sam_sp11:
+        return [MAGIC, F_KEYBOARD, SAM_SP11.pa, SAM_SP11.pa + PAGE, 0, 0]
     words = [MAGIC, spec.flags()]
     for d in DEVICES:
         words += [d.pa, d.pa + PAGE] if d in spec.devices() else [0, 0]
@@ -158,18 +173,19 @@ def prepare_tree(dt, spec, owned=()):
     for d in spec.devices():
         if d.node in dt.nodes:
             raise ValueError(f'{d.node} already exists')
+    match = SAM_MATCH if spec.sam_sp11 else MATCH
     for path, props in dt.nodes.items():
         compatible = props.get('compatible')
-        if compatible is not None and MATCH.encode() in bytes(compatible.value).split(b'\0'):
-            raise ValueError(f'{path} already claims {MATCH}')
+        if compatible is not None and match.encode() in bytes(compatible.value).split(b'\0'):
+            raise ValueError(f'{path} already claims {match}')
     u32 = lambda *v: struct.pack(f'<{len(v)}I', *v)
     dt.put(bus, 'ranges', raw.value + b''.join(struct.pack('<3Q', *r) for r in add))
     made = []
     for d in spec.devices():
         props = {
             'name': d.node.rsplit('/', 1)[1].encode() + b'\0',
-            'compatible': MATCH.encode() + b'\0',
-            'device_type': b'i2c-hid\0',
+            'compatible': match.encode() + b'\0',
+            'device_type': (b'sam-uart-hid\0' if spec.sam_sp11 else b'i2c-hid\0'),
             'reg': struct.pack('<QQ', CHILD_OFFSET + d.pa, PAGE),
             'snapintosh,hid-address': u32(d.address),
             'snapintosh,hid-descriptor-reg': u32(d.descriptor_register),

@@ -124,6 +124,9 @@ PACK_4X8_CFG1 = 0x000C3E0E
 QUPV3_HW_VER_PA = WRAP0_BASE + 0x004
 GCC_S2_CBCR_PA = GCC_BASE + 0x42274
 GCC_S2_DFS_CMD_PA = GCC_BASE + 0x4229C
+GCC_APCS_CLK_BRANCH_ENA_VOTE_PA = GCC_BASE + 0x52020
+GCC_S2_VOTE_BIT = 1 << 12
+GCC_CBCR_CLK_OFF = 1 << 31
 TLMM_GPIO_STRIDE = 0x1000
 UART2_GPIOS = (
     (8, 'CTS'),
@@ -763,11 +766,48 @@ def tx_bytes(sess: SAMSession, data: bytes, timeout_s: float = 0.5) -> bool:
     return False
 
 
-def cmd_ping(sess: SAMSession, *, mode: str = 'fw-version', timeout_s: float = 2.0, seq: int = 0) -> dict[str, Any]:
+def _enable_s2_clock(sess: SAMSession) -> tuple[bool, int, int]:
+    """Vote GCC_QUPV3_WRAP0_S2_CLK on via APCS vote bit 12 and poll CBCR CLK_OFF clear.
+
+    Returns (voted_here, cbcr_before, cbcr_after). Fails closed if CBCR stays gated.
+    """
+    cbcr_before = sess.rd32(GCC_S2_CBCR_PA)
+    if not (cbcr_before & GCC_CBCR_CLK_OFF):
+        return (False, cbcr_before, cbcr_before)
+    vote = sess.rd32(GCC_APCS_CLK_BRANCH_ENA_VOTE_PA)
+    voted_here = not bool(vote & GCC_S2_VOTE_BIT)
+    if voted_here:
+        sess.wr32(GCC_APCS_CLK_BRANCH_ENA_VOTE_PA, vote | GCC_S2_VOTE_BIT)
+    deadline = sess.clock() + 0.005
+    cbcr_after = sess.rd32(GCC_S2_CBCR_PA)
+    while (cbcr_after & GCC_CBCR_CLK_OFF) and sess.clock() < deadline:
+        sess.sleeper(0.0002)
+        cbcr_after = sess.rd32(GCC_S2_CBCR_PA)
+    if cbcr_after & GCC_CBCR_CLK_OFF:
+        if voted_here:
+            cur = sess.rd32(GCC_APCS_CLK_BRANCH_ENA_VOTE_PA)
+            sess.wr32(GCC_APCS_CLK_BRANCH_ENA_VOTE_PA, cur & ~GCC_S2_VOTE_BIT)
+        raise Refused(f'GCC_S2_CBCR stayed gated after vote ({cbcr_after:#010x})')
+    return (voted_here, cbcr_before, cbcr_after)
+
+
+def _restore_s2_clock(sess: SAMSession, voted_here: bool) -> None:
+    if voted_here:
+        cur = sess.rd32(GCC_APCS_CLK_BRANCH_ENA_VOTE_PA)
+        sess.wr32(GCC_APCS_CLK_BRANCH_ENA_VOTE_PA, cur & ~GCC_S2_VOTE_BIT)
+
+
+def cmd_ping(
+    sess: SAMSession,
+    *,
+    mode: str = 'fw-version',
+    timeout_s: float = 2.0,
+    seq: int = 0,
+    enable_clock: bool = False,
+) -> dict[str, Any]:
     """Send a read-only SAM firmware-version query (or ACK/NAK) and decode replies."""
     if not sess.allow_writes:
         raise Refused('ping requires --write')
-    _require_uart_protocol(sess)
     if mode == 'fw-version':
         tx_frame = pack_command(TC_SAM, TID_SAM, TID_HOST, 0, CID_SAM_FW_VERSION, rqid=0, data=b'', seq=seq, sequenced=True)
     elif mode == 'ack':
@@ -777,7 +817,13 @@ def cmd_ping(sess: SAMSession, *, mode: str = 'fw-version', timeout_s: float = 2
     else:
         raise Refused(f'unknown ping mode: {mode}')
 
-    saved = _save_se2_state(sess)
+    voted_here = False
+    cbcr_info: dict[str, str] | None = None
+    if enable_clock:
+        voted_here, cb0, cb1 = _enable_s2_clock(sess)
+        cbcr_info = {'before': f'{cb0:#010x}', 'after': f'{cb1:#010x}', 'voted_here': str(voted_here)}
+
+    saved: dict[int, int] | None = None
     was_rx_active = False
     raw_rx = bytearray()
     decoder = StreamDecoder()
@@ -786,6 +832,8 @@ def cmd_ping(sess: SAMSession, *, mode: str = 'fw-version', timeout_s: float = 2
     tx_ok = False
     stale_drained = 0
     try:
+        _require_uart_protocol(sess)
+        saved = _save_se2_state(sess)
         was_rx_active = _ensure_uart_ready(sess, need_tx=True)
         stale = drain_rx_fifo(sess)
         stale_drained = len(stale)
@@ -810,7 +858,9 @@ def cmd_ping(sess: SAMSession, *, mode: str = 'fw-version', timeout_s: float = 2
             else:
                 sess.sleeper(0.005)
     finally:
-        _restore_se2_state(sess, saved, was_rx_active)
+        if saved is not None:
+            _restore_se2_state(sess, saved, was_rx_active)
+        _restore_s2_clock(sess, voted_here)
 
     fw_version = None
     for fr in frames:
@@ -822,6 +872,7 @@ def cmd_ping(sess: SAMSession, *, mode: str = 'fw-version', timeout_s: float = 2
     return {
         'mode': 'ping',
         'ping_mode': mode,
+        'clock': cbcr_info,
         'tx_ok': tx_ok,
         'tx_hex': tx_frame.hex(),
         'stale_bytes_drained': stale_drained,
@@ -836,15 +887,26 @@ def cmd_ping(sess: SAMSession, *, mode: str = 'fw-version', timeout_s: float = 2
     }
 
 
-def cmd_listen(sess: SAMSession, *, seconds: float = 5.0, ack: bool = False) -> dict[str, Any]:
+def cmd_listen(
+    sess: SAMSession,
+    *,
+    seconds: float = 5.0,
+    ack: bool = False,
+    enable_clock: bool = False,
+) -> dict[str, Any]:
     """Poll RX FIFO for `seconds` seconds; zero TX writes unless `ack=True`."""
     if not sess.allow_writes:
         raise Refused('listen requires --write')
     if seconds < 0 or seconds > 600:
         raise Refused(f'listen seconds out of range [0, 600]: {seconds}')
-    _require_uart_protocol(sess)
 
-    saved = _save_se2_state(sess)
+    voted_here = False
+    cbcr_info: dict[str, str] | None = None
+    if enable_clock:
+        voted_here, cb0, cb1 = _enable_s2_clock(sess)
+        cbcr_info = {'before': f'{cb0:#010x}', 'after': f'{cb1:#010x}', 'voted_here': str(voted_here)}
+
+    saved: dict[int, int] | None = None
     was_rx_active = False
     raw_rx = bytearray()
     decoder = StreamDecoder()
@@ -852,6 +914,8 @@ def cmd_listen(sess: SAMSession, *, seconds: float = 5.0, ack: bool = False) -> 
     acks_sent: list[int] = []
     polls = 0
     try:
+        _require_uart_protocol(sess)
+        saved = _save_se2_state(sess)
         was_rx_active = _ensure_uart_ready(sess, need_tx=ack)
         deadline = sess.clock() + seconds
         while True:
@@ -870,11 +934,14 @@ def cmd_listen(sess: SAMSession, *, seconds: float = 5.0, ack: bool = False) -> 
             if not chunk:
                 sess.sleeper(0.005)
     finally:
-        _restore_se2_state(sess, saved, was_rx_active)
+        if saved is not None:
+            _restore_se2_state(sess, saved, was_rx_active)
+        _restore_s2_clock(sess, voted_here)
 
     return {
         'mode': 'listen',
         'seconds': seconds,
+        'clock': cbcr_info,
         'ack_enabled': ack,
         'polls': polls,
         'rx_bytes': len(raw_rx),
@@ -896,12 +963,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ping = sub.add_parser('ping', help='--write gated SAM version/ACK/NAK ping')
     p_ping.add_argument('--write', action='store_true', help='explicitly permit GENI UART writes')
+    p_ping.add_argument('--enable-clock', action='store_true', help='vote GCC_QUPV3_WRAP0_S2_CLK on and restore on exit')
     p_ping.add_argument('--mode', choices=('fw-version', 'ack', 'nak'), default='fw-version')
     p_ping.add_argument('--timeout', type=float, default=2.0)
     p_ping.add_argument('--seq', type=int, default=0)
 
     p_listen = sub.add_parser('listen', help='--write gated passive RX capture (zero TX unless --ack)')
     p_listen.add_argument('--write', action='store_true', help='explicitly permit RX FIFO drain / RX arming')
+    p_listen.add_argument('--enable-clock', action='store_true', help='vote GCC_QUPV3_WRAP0_S2_CLK on and restore on exit')
     p_listen.add_argument('--seconds', type=float, default=5.0)
     p_listen.add_argument('--ack', action='store_true', help='send SSH ACK for incoming DATA_SEQ frames')
     return ap
@@ -921,9 +990,11 @@ def main(argv: list[str] | None = None, *, proxy: Any = None) -> int:
         if args.command == 'survey':
             result = cmd_survey(sess)
         elif args.command == 'ping':
-            result = cmd_ping(sess, mode=args.mode, timeout_s=args.timeout, seq=args.seq)
+            result = cmd_ping(sess, mode=args.mode, timeout_s=args.timeout, seq=args.seq,
+                              enable_clock=args.enable_clock)
         elif args.command == 'listen':
-            result = cmd_listen(sess, seconds=args.seconds, ack=args.ack)
+            result = cmd_listen(sess, seconds=args.seconds, ack=args.ack,
+                                enable_clock=args.enable_clock)
         else:
             raise Refused(f'unknown command {args.command}')
     except Refused as exc:
