@@ -443,6 +443,25 @@ static int xnuboot_trap_locked(uint64_t *frame, uint64_t esr, uint64_t *elr)
 #endif
                     secondary_release,&request)) { *elr+=4;return 0; }
             }
+#if defined(SNAP_SP11_SMP_PARTIAL_ACK) && SNAP_SP11_SMP_PARTIAL_ACK
+            /* Opt-in partial-SMP bring-up on SP11: when host_cpus covers Cluster 0
+             * (e.g. 4 physical cores, mask=0x0e) and leaves Cluster 1 (CPUs 4..5)
+             * unstarted, drop single-bit 32-bit start stores outside host_cpus->mask. */
+            if (c->host_cpus && ec==0x24 && !(iss&(1U<<7)) &&
+                ipa>=UINT64_C(0x300734004) && ipa<=UINT64_C(0x30073400c)) {
+                struct dc_access a=dc_decode(esr);
+                uint64_t value=dc_narrow(&a,a.reg==31 ? 0 : frame[a.reg]);
+                if (a.valid && a.write && a.size == 4 && value && !(value & (value - 1))) {
+                    uint64_t off_cpu = ipa - UINT64_C(0x300734000);
+                    uint64_t global = (off_cpu == 12) ? (value << 4) : value;
+                    if ((off_cpu == 4 || off_cpu == 8 || off_cpu == 12) &&
+                        (global & UINT64_C(0x3e)) && !(global & c->host_cpus->mask)) {
+                        *elr += 4;
+                        return 0;
+                    }
+                }
+            }
+#endif
 #if SNAP_SP11_CPU_START_ACK
             /* EXPERIMENTAL diagnostic, not a model of the hardware (compat/cpu-start-ack.h): a 32-bit store to the PMGR CPU-start block is taken and
              * ignored, and NO CPU IS STARTED. Only with no secondary configured (x4 = 0, the SP11 M1 profile): when host_cpus is set the release above

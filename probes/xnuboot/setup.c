@@ -66,9 +66,19 @@ int xnuboot_setup(uint64_t work, uint64_t size, uint64_t params, uint64_t out,
     c->next_table += HW_WALK_PAGES * 4096;
 #endif
     c->work_end = work + size;
+#ifndef SNAP_TXM_NATIVE_BASE
+#define SNAP_TXM_NATIVE_BASE 0xb0600000
+#endif
+#ifndef SNAP_TXM_NATIVE_DYNAMIC
+#define SNAP_TXM_NATIVE_DYNAMIC 0
+#endif
     if(c->params->txm_native.image) {
         const struct txm_native_params *n=&c->params->txm_native;
-        if(n->image!=0xb0600000 || n->size!=TXM_NATIVE_BYTES ||
+#if SNAP_TXM_NATIVE_DYNAMIC
+        if(n->image<0x20000000UL || n->image>0xf0000000UL || (n->image&0x3fff) || n->size!=TXM_NATIVE_BYTES ||
+#else
+        if(n->image!=SNAP_TXM_NATIVE_BASE || n->size!=TXM_NATIVE_BYTES ||
+#endif
            size<TXM_NATIVE_BYTES || n->work!=work+size-TXM_NATIVE_BYTES ||
            (n->work&0x3fff) || !n->tree_size || n->tree_size>0x100000)return 1;
         c->work_end=n->work; /* Private crypto scratch must never become a shadow table. */

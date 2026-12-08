@@ -48,6 +48,7 @@ struct sp11_live_cfg {
     uint64_t entered;     /* 0x68 out: *(uint64_t *)(out_pa + 8) */
     uint64_t daif_pre;    /* 0x70 out: DAIF before call */
     uint64_t gic_saved;   /* 0x78 out: GICD_CTLR | (ISENABLER0 << 32) */
+    uint64_t host_cpus_pa;/* 0x80 in: optional struct secondary_config PA (0 = UP) */
 };
 
 static inline uint32_t mmio_rd32(uint64_t a) {
@@ -89,12 +90,12 @@ static inline void dc_cvac_range(uint64_t base, uint64_t len) {
 }
 
 static uint64_t call_on_stack(uint64_t fn, uint64_t x0, uint64_t x1,
-                              uint64_t x2, uint64_t x3, uint64_t sp_top) {
+                              uint64_t x2, uint64_t x3, uint64_t x4, uint64_t sp_top) {
     register uint64_t r0 __asm__("x0") = x0;
     register uint64_t r1 __asm__("x1") = x1;
     register uint64_t r2 __asm__("x2") = x2;
     register uint64_t r3 __asm__("x3") = x3;
-    register uint64_t r4 __asm__("x4") = 0;
+    register uint64_t r4 __asm__("x4") = x4;
     register uint64_t r5 __asm__("x5") = fn;
     register uint64_t r6 __asm__("x6") = sp_top;
     __asm__ volatile(
@@ -163,9 +164,25 @@ uint64_t sp11_live_entry(struct sp11_live_cfg *cfg) {
     __asm__ volatile("msr S3_0_C12_C12_7, %0" : : "r"(v_en));
     __asm__ volatile("dsb sy; ic ialluis; dsb sy; isb" : : : "memory");
 
+    if (cfg->host_cpus_pa) {
+        volatile uint64_t *hc = (volatile uint64_t *)(uintptr_t)cfg->host_cpus_pa;
+        uint64_t mpidr, sctlr, tcr, ttbr0, mair;
+        __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+        __asm__ volatile("mrs %0, sctlr_el2" : "=r"(sctlr));
+        __asm__ volatile("mrs %0, tcr_el2"   : "=r"(tcr));
+        __asm__ volatile("mrs %0, ttbr0_el2" : "=r"(ttbr0));
+        __asm__ volatile("mrs %0, mair_el2"  : "=r"(mair));
+        hc[2] = mpidr & 0xff00ffffffULL;
+        hc[4] = sctlr;
+        hc[5] = tcr;
+        hc[6] = ttbr0;
+        hc[7] = mair;
+        dc_cvac_range(cfg->host_cpus_pa, 160);
+    }
+
     cfg->ticks_call = rd_cntpct();
     uint64_t ret = call_on_stack(cfg->mon_entry, cfg->out_pa, cfg->work_base,
-                                 cfg->work_size, cfg->params_pa, cfg->stack_top);
+                                 cfg->work_size, cfg->params_pa, cfg->host_cpus_pa, cfg->stack_top);
     cfg->ticks_back = rd_cntpct();
     cfg->ret = ret;
 

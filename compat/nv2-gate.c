@@ -10,6 +10,9 @@
 #ifdef SNAP_NV2_RECORD_HEADER
 #include SNAP_NV2_RECORD_HEADER
 #endif
+#ifdef SNAP_NV2_RECORD_HEADER_ALT
+#include SNAP_NV2_RECORD_HEADER_ALT
+#endif
 
 /* Explicit byte loaders: an embedded record is a byte array with no alignment
  * guarantee, and its layout is little-endian whatever the host is. */
@@ -204,8 +207,21 @@ enum snap_nv2_verdict snap_nv2_gate_decide_embedded(uint32_t expect_soc,
 {
     size_t length;
     const uint8_t *record = snap_nv2_embedded_record(&length);
-
-    return snap_nv2_gate_decide(record, length, expect_soc, midr, revidr, mmfr2, mmfr4);
+    enum snap_nv2_verdict v =
+        snap_nv2_gate_decide(record, length, expect_soc, midr, revidr, mmfr2, mmfr4);
+#ifdef SNAP_NV2_RECORD_HEADER_ALT
+    /* Multi-cluster SoCs (e.g. X1E80100: Cluster 0 MIDR 0x512f0011, Cluster 1/2
+     * MIDR 0x511f0011) may supply a second independently measured NV2 record.
+     * Fall through only on MIDR mismatch so every other denial remains fatal. */
+    if (v == SNAP_NV2_DENY_MIDR) {
+        enum snap_nv2_verdict alt = snap_nv2_gate_decide(
+            snap_nv2_record_alt_bytes, sizeof(snap_nv2_record_alt_bytes),
+            expect_soc, midr, revidr, mmfr2, mmfr4);
+        if (alt == SNAP_NV2_ALLOW)
+            return alt;
+    }
+#endif
+    return v;
 }
 
 int64_t snap_nv2_verdict_status(enum snap_nv2_verdict verdict)

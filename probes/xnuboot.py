@@ -2296,6 +2296,10 @@ def local_boot_policy(dt, csr_config):
         if dt.get(LOCAL_POLICY_NODE, prop) is not None:
             raise ValueError(f'firmware tree already sets {prop}')
     dt.add(LOCAL_POLICY_NODE, 'lp-sip0', struct.pack('<Q', csr_config))
+    if csr_config & (1 << 11):
+        # XNU csr_bootstrap strips CSR_ALLOW_UNAUTHENTICATED_ROOT (0x800) from lp-sip0
+        # and sets it exclusively from the 4-byte /chosen/asmb/lp-sip1 property.
+        dt.add(LOCAL_POLICY_NODE, 'lp-sip1', struct.pack('<I', 1))
 
 
 # The first physical addresses XNU maps that are not memory: its serial
@@ -2774,12 +2778,15 @@ def build(kernelcache, verbose=False, ramdisk=None, root_hash=None, ramdisk_mode
         # ANS2's window; AppleFileSystemDriver selects the APFS volume group.
         from ramdisk import load_installed_root_hash
         spec = GUEST_PROFILE.installed_root
-        if root_hash is None:
-            raise ValueError('an installed-root profile needs --root-hash (the SystemVolume payload)')
         if GUEST_PROFILE.ans_boot is None or not GUEST_PROFILE.ans_boot.window:
             raise ValueError('an installed-root profile needs the virtual ANS2 window')
-        auth_blob = load_installed_root_hash(root_hash, spec)
-        dt.add(ROOT_HASH_NODE, spec.property_name, auth_blob)
+        if spec.property_name:
+            if root_hash is None:
+                raise ValueError('an installed-root profile needs --root-hash (the SystemVolume payload)')
+            auth_blob = load_installed_root_hash(root_hash, spec)
+            dt.add(ROOT_HASH_NODE, spec.property_name, auth_blob)
+        else:
+            auth_blob = b''
         if spec.no_protected_data_recipe or spec.no_sep_firmware_recipe:
             populate_ramdisk_policy(dt, spec)
             print('  installed root: no-SEP virtual-board policy applied (protected data and SEP '

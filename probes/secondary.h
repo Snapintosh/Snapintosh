@@ -41,4 +41,30 @@ void secondary_guest_enter(uint64_t entry, uint64_t out) __attribute__((noreturn
 int secondary_gic_start(struct secondary *s);
 int secondary_gic_stop(struct secondary *s);
 void secondary_power_off(struct secondary *s) __attribute__((noreturn));
+#if defined(SNAP_SP11_PARK_CLUSTER1) && SNAP_SP11_PARK_CLUSTER1
+/* Persistent EL2 WFE park table for SP11 Cluster 1/2 cores. Calling PSCI CPU_OFF
+ * on Cluster 1 triggers a Qualcomm TZ/PMIC hard reset ~1-2 s later (observed in
+ * Boot 7, Boots 194-195, and isolated 0x10000 CPU_OFF probe). Parking in a tiny
+ * persistent WFE stub outside monitor RAM avoids CPU_OFF completely and lets
+ * subsequent boots wake the core directly via mailbox + SEV. */
+#ifndef SP11_PARK_TABLE_PA
+#define SP11_PARK_TABLE_PA UINT64_C(0xfd0000400)
+#endif
+#define SP11_PARK_MAGIC    UINT64_C(0x5041524b31535031)
+struct sp11_park_slot {
+    uint64_t magic;
+    uint64_t entry;
+    uint64_t arg0;
+    uint64_t stub_pa;
+    uint64_t pad[4];
+};
+static inline unsigned sp11_park_index(uint64_t affinity)
+{
+    unsigned cluster = (unsigned)((affinity >> 16) & 0xffu);
+    unsigned core = (unsigned)((affinity >> 8) & 0xffu);
+    if (cluster >= 1 && cluster <= 2 && core < 4)
+        return cluster * 4u + core;
+    return 0;
+}
+#endif
 #endif

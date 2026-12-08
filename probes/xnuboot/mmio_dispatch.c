@@ -75,20 +75,27 @@ static int mmio_dispatch(struct context *c, uint64_t *frame, uint64_t *elr,
 #if SNAP_DOCKCHANNEL_RX_SCRIPT
             {
                 /* Opt-in single-user shell auto-runner (zero .bss: state in console_link.rx):
-                 * detect "sh-3.2# " once on TX, mount iSCPreboot, spawn background watcher that
-                 * waits for launchd's restore-datapartition (/etc/rc.cdrom), stages A7XX
-                 * AdrenoMetal.bundle into /Library/GPUBundles/, launches sp11-metal-oled-probe
-                 * --present, and exits -s so launchd starts kernelmanagerd + AdrenoX2 + AdrenoDisplay. */
+                 * detect "sh-3.2# " once on TX, mount iSCPreboot, stage A7XX AdrenoMetal.bundle,
+                 * and set CA_FORCE_FP16_FRAMEBUFFER=1 for WindowServer. */
                 static const char prompt[] = "sh-3.2# ";
                 static const char cmd[] =
                     "/sbin/mount -P 1; ("
+                    "trap '' HUP; PATH=/usr/sbin:/usr/bin:/sbin:/bin; "
                     "while [ ! -f /etc/rc.cdrom ]; do sleep 1; done; "
-                    "mkdir -p /Library/GPUBundles /Library/Snapintosh; "
+                    "mkdir -p /Library/GPUBundles; "
                     "cp -R /System/Volumes/iSCPreboot/snapintosh/AdrenoMetal.bundle /Library/GPUBundles/; "
-                    "cp /System/Volumes/iSCPreboot/snapintosh/sp11-metal-oled-probe /Library/Snapintosh/; "
-                    "chmod +x /Library/Snapintosh/sp11-metal-oled-probe; "
-                    "/Library/Snapintosh/sp11-metal-oled-probe --present --wait 120 --hold 60 >/dev/console 2>&1"
+                    "until launchctl setenv CA_FORCE_FP16_FRAMEBUFFER 1 2>/dev/null; do sleep 1; done; "
+                    "launchctl setenv CA_DISABLE_GENERIC_SHADERS 1 2>/dev/null; "
+                    "sleep 5; "
+                    "for p in $(pgrep -x WindowServer 2>/dev/null); do [ \"$p\" -lt 125 ] && kill -9 \"$p\"; done"
+                    ") </dev/null >/dev/console 2>&1 & ("
+                    "trap '' HUP; PATH=/usr/sbin:/usr/bin:/sbin:/bin; "
+                    "export CA_FORCE_FP16_FRAMEBUFFER=1 CA_DISABLE_GENERIC_SHADERS=1; "
+                    "P=/System/Volumes/iSCPreboot; sleep 55; mkdir -p /tmp/r; "
+                    "for d in /dev/disk*s*; do mount -t apfs -o rdonly $d /tmp/r 2>/dev/null && [ -f /tmp/r/snapintosh/sp11-enable-gui ] && cp /tmp/r/snapintosh/sp11-enable-gui $P/snapintosh/ && umount /tmp/r && break; umount /tmp/r 2>/dev/null; done; "
+                    "$P/snapintosh/sp11-enable-gui $P/b182-gui.log 0 $P/b182 >$P/b182-err.log 2>&1"
                     ") </dev/null >/dev/console 2>&1 &\nexit\n";
+                _Static_assert(sizeof(cmd) - 1 <= DC_RX_RING, "rx script exceeds DC_RX_RING");
                 struct dc_rx *srx = &c->console_link.rx;
                 if (!srx->pushed) {
                     uint64_t m = srx->refused;

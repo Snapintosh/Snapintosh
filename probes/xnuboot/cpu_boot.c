@@ -392,9 +392,35 @@ static int secondary_launch(struct context *c,unsigned slot,uint64_t pc)
     if (!c->host_cpus || !c->secondary_base || !slot || slot>=6 ||
         !(c->host_cpus->mask&(1U<<slot)) || !(c->cpus.registered&(1U<<slot))) return 0;
     struct secondary *s=secondary_of(c,slot);
+#if defined(SNAP_SP11_PARK_CLUSTER1) && SNAP_SP11_PARK_CLUSTER1
+    if (s->phase || s->on_result!=UINT64_MAX) return 0;
+    {
+        unsigned idx = sp11_park_index(s->affinity);
+        if (idx >= 4) {
+            volatile struct sp11_park_slot *ps =
+                &((volatile struct sp11_park_slot *)SP11_PARK_TABLE_PA)[idx];
+            __asm__ volatile("dc civac, %0; dsb sy" :: "r"(ps) : "memory");
+            if (ps->magic == SP11_PARK_MAGIC) {
+                if (guest_service_reserve(&c->services,caller,slot)!=SERVICE_OK) return 0;
+                publish(c->work_start,c->next_table);
+                ps->magic = 0;
+                ps->arg0 = (uint64_t)s;
+                __asm__ volatile("dsb sy" ::: "memory");
+                ps->entry = (uint64_t)secondary_entry;
+                __asm__ volatile("dc cvac, %0; dsb sy; sev" :: "r"(ps) : "memory");
+                s->on_result = 0;
+                record(c,EV_OTHER,pc,UINT64_C(0x534d504f),slot,0);
+                return 1;
+            }
+        }
+    }
+    if (secondary_psci(0xc4000004,s->affinity,0,0)!=1 ||
+        guest_service_reserve(&c->services,caller,slot)!=SERVICE_OK) return 0;
+#else
     if (s->phase || s->on_result!=UINT64_MAX ||
         secondary_psci(0xc4000004,s->affinity,0,0)!=1 ||
         guest_service_reserve(&c->services,caller,slot)!=SERVICE_OK) return 0;
+#endif
     publish(c->work_start,c->next_table);
     int64_t result=secondary_psci(0xc4000003,s->affinity,(uint64_t)secondary_entry,(uint64_t)s);
     s->on_result=(uint64_t)result;
@@ -436,6 +462,21 @@ static int secondary_collect(struct context *c)
             uint64_t phase=__atomic_load_n(&s->phase,__ATOMIC_ACQUIRE);
             if(phase==5)goto quarantine; /* CPU_OFF returned, never reusable. */
             if(phase!=4)continue;
+#if defined(SNAP_SP11_PARK_CLUSTER1) && SNAP_SP11_PARK_CLUSTER1
+            {
+                unsigned idx = sp11_park_index(s->affinity);
+                if (idx >= 4) {
+                    volatile struct sp11_park_slot *ps =
+                        &((volatile struct sp11_park_slot *)SP11_PARK_TABLE_PA)[idx];
+                    __asm__ volatile("dc civac, %0; dsb sy" :: "r"(ps) : "memory");
+                    if (ps->magic == SP11_PARK_MAGIC) {
+                        s->affinity_result = 1;
+                        guest_service_confirm_off(&c->services,0,i,1);
+                    }
+                    continue;
+                }
+            }
+#endif
             int64_t off=secondary_psci(0xc4000004,s->affinity,0,0);
             s->affinity_result=(uint64_t)off;
             if(off<0 || off>2)goto quarantine;

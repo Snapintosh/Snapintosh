@@ -91,6 +91,15 @@ int secondary_gic_start(struct secondary *s)
         return 0;
     s->waker=r32(r+0x14); s->group=r32(g+0x80);
     s->priority=*(volatile uint8_t *)(g+0x41a);
+#if SNAP_PLATFORM_SP11
+    /* SP11 secondaries may arrive from PSCI CPU_ON with residual SGI/PPI enables
+     * or a stale pending PPI 26; silence CNTHP_EL2 and clear them before arming. */
+    __asm__ volatile("msr cnthp_ctl_el2, xzr; isb");
+    w32(g+0x180, r32(g+0x100));
+    w32(g+0x280, SECONDARY_TIMER_BIT);
+    barrier();
+    wait_clear(r, 8);
+#endif
     if (r32(g+0x100) || ((r32(g+0x200)|r32(g+0x300))&SECONDARY_TIMER_BIT) ||
         (r32(g+0xc04)&SECONDARY_TIMER_EDGE_BIT)) return 0;
     s->gic_saved=1;
@@ -145,6 +154,30 @@ void secondary_power_off(struct secondary *s)
     for (uint64_t p=(uint64_t)s;p<(uint64_t)(s+1);p+=64)
         __asm__ volatile("dc cvac, %0"::"r"(p):"memory");
     __asm__ volatile("dsb sy":::"memory");
+#if defined(SNAP_SP11_PARK_CLUSTER1) && SNAP_SP11_PARK_CLUSTER1
+    {
+        unsigned idx = sp11_park_index(s->affinity);
+        if (idx >= 4) {
+            volatile struct sp11_park_slot *ps =
+                &((volatile struct sp11_park_slot *)SP11_PARK_TABLE_PA)[idx];
+            __asm__ volatile("dc civac, %0; dsb sy" :: "r"(ps) : "memory");
+            uint64_t stub = ps->stub_pa;
+            if (stub) {
+                s->off_result = 0;
+                for (uint64_t p=(uint64_t)s;p<(uint64_t)(s+1);p+=64)
+                    __asm__ volatile("dc cvac, %0"::"r"(p):"memory");
+                __asm__ volatile("dsb sy":::"memory");
+                ps->entry = 0;
+                ps->arg0 = 0;
+                __asm__ volatile("dsb sy":::"memory");
+                ps->magic = SP11_PARK_MAGIC;
+                __asm__ volatile("dc cvac, %0; dsb sy" :: "r"(ps) : "memory");
+                ((void (*)(uint64_t))(uintptr_t)stub)((uint64_t)ps);
+                for (;;) __asm__ volatile("wfe":::"memory");
+            }
+        }
+    }
+#endif
     s->off_result=(uint64_t)secondary_psci(0x84000002,0,0,0);
     __atomic_store_n(&s->phase,5,__ATOMIC_RELEASE); /* CPU_OFF returned: never reusable */
     for (;;) __asm__ volatile("wfe":::"memory");
