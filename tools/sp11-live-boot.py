@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-Q1N1 = Path(os.environ.get('Q1N1_SP11_TREE', '/Users/saeed/Dev/q1n1-worktrees/sa3eedo12-sp11-boot'))
+Q1N1 = Path(os.environ.get('Q1N1_SP11_TREE', str(ROOT.parent / 'q1n1')))
 sys.path.insert(0, str(Q1N1 / 'tools'))
 sys.path.insert(0, str(ROOT / 'probes'))
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -84,11 +84,18 @@ def verify_conv_mem(p: qp.Proxy, info: dict, ranges: list[tuple[int, int]]) -> N
 
 def run_cached(p: qp.Proxy, pa: int, data) -> bool:
     sz = len(data)
-    if sz < 16384:
+    if sz < (512 << 20):
         return False
-    for off in (0, (sz // 3) & ~4095, (2 * sz // 3) & ~4095, (sz - 4096) & ~4095):
+    # Check read-only BaseSystem APFS payload pages inside partition 1 (past the 6 MiB SEP preload
+    # which AppleSEPManager frees on boot, and before the 1 GiB writable ISC partition).
+    offsets = [0x10000000, 0x20000000, 0x30000000, 0x40000000]
+    for off in offsets:
+        if off + 4096 > sz:
+            continue
         want = bytes(data.read_at(off, 4096)) if hasattr(data, 'read_at') else bytes(memoryview(data).cast('B')[off:off + 4096])
-        if p.readmem(pa + off, 4096) != want:
+        got = p.readmem(pa + off, 4096)
+        if got != want:
+            print(f'  cache miss at off={off:#x} (pa={pa+off:#x})', flush=True)
             return False
     return True
 
@@ -215,17 +222,48 @@ def main() -> int:
     ap.add_argument('--auxkc', default=str(ROOT / 'build/auxkc-adreno-sp11/aux-adreno.kc'))
     ap.add_argument('--monitor', default=str(ROOT / 'build/sp11-adreno-mon/xnuboot.bin'))
     ap.add_argument('--trampoline', default=str(ROOT / 'build/sp11-live-call/sp11-live-call.bin'))
-    ap.add_argument('--isc', default='/Users/saeed/Dev/wt-hk/build/r14/isc-three-role.apfs', help='ISC APFS image (xART/Preboot)')
+    ap.add_argument('--isc', default=str(ROOT / 'build/isc-three-role.apfs'), help='ISC APFS image (xART/Preboot)')
     ap.add_argument('--metal-oled', action='store_true', help='enable Metal-on-OLED mode: CSR_ALLOW_UNRESTRICTED_FS, augmented trustcache, sp11-metal-isc.apfs, -s auto-script')
+    ap.add_argument('--nvme-window', default='', help='path to sp11-nvme-provision.py window.json; boots from internal SP11 NVMe via virtual ANS2 instead of RAMDisk')
+    ap.add_argument('--nvme-installed', action='store_true', help='boot full installed macOS 27 (os-26A428.trustcache + system-26A428.root-hash + sealed SystemVolume) from --nvme-window')
+    ap.add_argument('--txm-native-image', default='', help='path to SP11-relocated txm-native Image4 helper binary (loaded at 0xccc00000 for Cryptex1 trustcache authentication)')
+    ap.add_argument('--txm-reduced-security', action='store_true', help='set /chosen/asmb/lp-smb0=1 (Reduced Security) so TXM verifies Cryptex1 under Cryptex1|SplatGlobal')
+    ap.add_argument('--wdt-no-pmu', action='store_true', help='set /arm-io/wdt/no-pmu=1 so AppleARMWatchdogTimer skips waitForService(IOPMU) and registers IOWatchdog immediately')
+    ap.add_argument('--wdt-no-allcpu-wait', action='store_true', help='1-core SP11 opt-in: skip AppleARMWatchdogTimer::start waitForMatchingService(IOAllCPUInitialized) so IOWatchdog registers without SMP')
+    ap.add_argument('--hide-amx', action='store_true', help='set SNAP_HIDE_AMX=1 so XNU hides Apple AMX capability bits from EL0 userspace')
+    ap.add_argument('--nvme-attach-only', action='store_true', help='attach --nvme-window as secondary ANS2 disk while still booting root from RAMDisk')
+    ap.add_argument('--nvme-root-uuid', default='', help='override APFS root volume UUID when booting --nvme-window')
+    ap.add_argument('--nvme-vg-uuid', default='', help='override APFS volume group UUID when booting --nvme-installed')
+    ap.add_argument('--nvme-root-snapshot', default='', help='override APFS root-snapshot-name when booting --nvme-window')
+    ap.add_argument('--nvme-unsealed', action='store_true', help='omit system-volume-auth-blob so apfs.kext uses volume root-to-snapshot or /chosen/root-snapshot-name with ARV disabled')
+    ap.add_argument('--nvme-writable', action='store_true', help='enable read/write inside GPT entry #5 (strictly clamped by nvmeh_sp11_adopt)')
+    ap.add_argument('--sam-input', action='store_true', help='enable SP11 Type Cover SAM UART2 (0x00B88000, 64 MHz / 4 Mbaud) passthrough for SnapSAMHID.kext')
+    ap.add_argument('--smp-cores', type=int, default=0, help='enable real SP11 PSCI SMP with N physical Oryon v1 cores (2..6; 0 = single-core default)')
+    ap.add_argument('--guest-ram-gb', type=int, default=6, help='guest DRAM size in GiB (6..27; default 6)')
+    ap.add_argument('--user-4k', action='store_true', help='patch XNU for 4 KiB user pmaps (pairs with SNAP_USER_HW_WALK=1 monitor)')
+    ap.add_argument('--sysreg-zero', action='store_true', help='patch redundant zeroed kernel sysreg traps')
+    ap.add_argument('--refmod-skip', action='store_true', help='patch NOFLUSH reference-clear SPTM calls to NOP')
+    ap.add_argument('--park-table', default='0xfd0000400', help='Cluster-1 EL2 WFE park table PA (default 0xfd0000400)')
     ap.add_argument('--trust-additions', default='', help='JSON list of trustcache additions (cdhash/category/flags)')
     ap.add_argument('--no-cache', action='store_true', help='force full RAMDisk+ISC upload instead of spot-check cache')
     ap.add_argument('--watchdog', type=int, default=90, help='guest time box in seconds')
     ap.add_argument('--extra-boot-args', default='', help='extra words appended to boot-args')
+    ap.add_argument('--gpu-opp', type=int, default=1, help='Adreno X1-85 GPU OPP index (1=300MHz default, 2=390MHz, 3=550MHz, 4=687MHz)')
     ap.add_argument('--no-gpu', action='store_true', help='skip sp11gpu.py up (for non-Adreno profiles)')
     ap.add_argument('--keep-gpu', action='store_true', help='do not quiesce GPU after monitor returns')
     ap.add_argument('--msgbuf-out', default='/tmp/sp11-live-msgbuf.txt')
     ap.add_argument('--adopt-out', default=str(ROOT / 'build/sp11-live-adopt.json'))
     args = ap.parse_args()
+
+    if not (6 <= args.guest_ram_gb <= 27):
+        raise ValueError('--guest-ram-gb must be between 6 and 27')
+    guest_size = args.guest_ram_gb << 30
+    reserve_size = RESERVE_SIZE if args.guest_ram_gb == 6 else max(RESERVE_SIZE, xb.bootstrap_reserve(guest_size))
+    work_base = (GUEST_BASE + guest_size + reserve_size + 0xFFFF) & ~0xFFFF
+    work_size = WORK_SIZE
+    scratch_base = SCRATCH_BASE if args.guest_ram_gb == 6 else ((work_base + work_size + 0x01000000 + 0xFFFFF) & ~0xFFFFF)
+    gpu_arena_base = GPU_ARENA_BASE if args.guest_ram_gb == 6 else ((scratch_base + 0x01000000 + 0xFFFFF) & ~0xFFFFF)
+    park_table_pa = int(args.park_table, 0)
 
     # Coordinate exclusive USB-C proxy ownership with tools/sp11-keepalive.py.
     lock_fd = os.open('/tmp/sp11-q1n1-usb.lock', os.O_CREAT | os.O_RDWR, 0o666)
@@ -235,55 +273,169 @@ def main() -> int:
     info = p.bootinfo()
     fb_pitch = info.get('fb_stride', info['fb_width']) * 4
     print(f'Connected SP11-Q1N1-EL2: EL={info["current_el"]} fb={info["fb_base"]:#x} ({info["fb_width"]}x{info["fb_height"]} pitch={fb_pitch}) stage={info["stage_base"]:#x}')
+    print(f'Memory layout ({args.guest_ram_gb} GiB guest): guest={GUEST_BASE:#x}..{GUEST_BASE+guest_size:#x} work={work_base:#x} scratch={scratch_base:#x} gpu={gpu_arena_base:#x} park={park_table_pa:#x}', flush=True)
     verify_conv_mem(p, info, [
-        (GUEST_BASE, WORK_BASE + WORK_SIZE),
-        (SCRATCH_BASE, SCRATCH_BASE + 0x100000),
-        (GPU_ARENA_BASE, GPU_ARENA_BASE + (16 << 20)),
+        (GUEST_BASE, work_base + work_size),
+        (scratch_base, scratch_base + 0x100000),
+        (gpu_arena_base, gpu_arena_base + (16 << 20)),
+        (park_table_pa & ~0xFFF, (park_table_pa & ~0xFFF) + 0x1000),
     ])
 
     adopt_rec = None
     if not args.no_gpu:
-        print('=== Step 1: Bringing Adreno X1-85 live (arena 0xa30000000, 16 MiB) ===', flush=True)
+        print(f'=== Step 1: Bringing Adreno X1-85 live (arena {gpu_arena_base:#x}, 16 MiB) ===', flush=True)
         sess = sp11gpu.SP11Session(p, allow_writes=True)
         up_ns = argparse.Namespace(
             fw_dir=str(ROOT / 'downloads/firmware'),
             adopt=args.adopt_out,
-            arena=hex(GPU_ARENA_BASE),
+            arena=hex(gpu_arena_base),
             max_temp=75.0,
+            gpu_opp=args.gpu_opp,
         )
         up_out: dict = {}
         sp11gpu.cmd_up(sess, up_out, up_ns)
         # Clear any sticky UEFI SMMU SGFSR / CB0 FSR before monitor adoption
         sess.wr32(sp11gpu.SMMU_SGFSR, 0xFFFFFFFF)
         sess.wr32(sp11gpu.SMMU_CB_BASE + sp11gpu.SMMU_CB_FSR, 0xFFFFFFFF)
-        print(f'GPU LIVE: chip_id={up_out["chip_id"]} gx={up_out["gx_status"]} secvid={up_out["secvid"]} fence={up_out["fence"]} cb0={up_out["cb0_ttbr0"]}', flush=True)
+        opp_mhz = sp11gpu.X1E_GPU_OPPS[args.gpu_opp - 1][0] // 1_000_000
+        gpu_temp = max(sp11gpu.read_tsens3_gpu(sess))
+        print(f'GPU LIVE ({opp_mhz} MHz, OPP {args.gpu_opp}, {gpu_temp:.1f}C): chip_id={up_out["chip_id"]} gx={up_out["gx_status"]} secvid={up_out["secvid"]} fence={up_out["fence"]} cb0={up_out["cb0_ttbr0"]}', flush=True)
         adopt_rec = json.loads(Path(args.adopt_out).read_text())
 
+    win_rec = json.loads(Path(args.nvme_window).read_text()) if args.nvme_window else None
+    ans_base = None
+    sam_saved = None
+    if args.sam_input:
+        # Vote GCC_QUPV3_WRAP0_S2_CLK ON and program plain RCG to 64 MHz (4,000,000 baud for SAM UART2)
+        G = 0x00100000
+        RCG_CMD, RCG_CFG, RCG_M, RCG_N, RCG_D = G + 0x42288, G + 0x4228C, G + 0x42290, G + 0x42294, G + 0x42298
+        CBCR, VOTE = G + 0x42274, G + 0x52020
+        s_cfg, s_m, s_n, s_d = p.read32(RCG_CFG), p.read32(RCG_M), p.read32(RCG_N), p.read32(RCG_D)
+        vote0 = p.read32(VOTE)
+        voted_here = not bool(vote0 & (1 << 12))
+        if voted_here:
+            p.write32(VOTE, vote0 | (1 << 12))
+        for _ in range(50):
+            if (p.read32(CBCR) & (1 << 31)) == 0:
+                break
+            time.sleep(0.0002)
+        p.write32(RCG_M, 0x0010)
+        p.write32(RCG_N, 0xFFC4)
+        p.write32(RCG_D, 0xFFB4)
+        p.write32(RCG_CFG, (s_cfg & ~0x10371F) | 0x2601)
+        p.write32(RCG_CMD, 1)
+        for _ in range(50):
+            if (p.read32(RCG_CMD) & 1) == 0:
+                break
+            time.sleep(0.0001)
+        sam_saved = (voted_here, s_cfg, s_m, s_n, s_d)
+        print(f'SAM UART2 clock LIVE: CBCR={p.read32(CBCR):#010x} RCG_CFG={p.read32(RCG_CFG):#010x} (64 MHz / 4 Mbaud)', flush=True)
     try:
         print('=== Step 2: Building guest image via probes/xnuboot.py ===', flush=True)
         if args.profile == 'j700ap-26A428-m1-quiet-rtc-acm-sep-xars-adreno-sp11':
             from dataclasses import replace
-            # Start from the Boot 42 proven SP11 M1 profile (+ dcp/dcpext withdrawn for AdrenoDisplay)
-            # and attach AuxKC + Adreno X1-85 GPU (guest owns ring: ring_test=False, self_irq=False)
-            # + AdrenoDisplay 2880x1920!
-            xb.configure_guest('j700ap-26A428-xars-uniform-auxkc-installed-adreno-metal-display-sks-quiet-sp11')
-            adreno_spec = xb.GUEST_PROFILE.adreno
-            sets = tuple(gm1.XARS_MENU['j700ap-26A428-m1-quiet-rtc-acm-sep-xars']) + ('dcpext', 'dcp')
-            m1_base = gm1.compose('j700ap-26A428-m1-quiet-rtc-acm-sep-xars-nodcp', sets, rtc=True, acm=True, sep=True, xars=True)
             import guestprofile as gp
-            xb.GUEST_PROFILE = replace(
-                gm1.bind_auxkc(m1_base),
-                name=args.profile,
-                adreno=adreno_spec,
-                sip_lp_sip0=(1 << 1) if args.metal_oled else m1_base.sip_lp_sip0,
-                trust_cache=gp.AugmentedTrustCacheSpec(m1_base.trust_cache) if args.metal_oled else m1_base.trust_cache,
-            )
+            if win_rec is not None and args.nvme_installed:
+                inst_prof = gp.PROFILES['j700ap-26A428-xars-uniform-auxkc-installed-adreno-metal-display-sks-quiet-sp11']
+                inst_root = inst_prof.installed_root
+                vol_uuid = args.nvme_root_uuid or win_rec.get('root_volume_uuid') or inst_root.system_uuid
+                vg_uuid = args.nvme_vg_uuid or win_rec.get('volume_group_uuid') or inst_root.volume_group_uuid
+                snap_name = args.nvme_root_snapshot or win_rec.get('root_snapshot_name') or inst_root.root_snapshot_name
+                ans_spec = replace(
+                    inst_prof.ans_boot,
+                    disk_sha256='',
+                    disk_bytes=win_rec['bytes'],
+                    window=True,
+                    window_guid=win_rec['partition_guid'],
+                    window_gpt=(
+                        '3b87a001-5b11-4a01-9c01-000000000001',
+                        '3b87a001-5b11-4a01-9c01-000000000002',
+                        '3b87a001-5b11-4a01-9c01-000000000003',
+                    ),
+                )
+                prof = replace(
+                    inst_prof,
+                    ans_boot=ans_spec,
+                    installed_root=replace(
+                        inst_root,
+                        system_uuid=vol_uuid,
+                        volume_group_uuid=vg_uuid,
+                        root_snapshot_name=snap_name,
+                    ),
+                )
+                if args.sam_input:
+                    import i2cinput
+                    prof = replace(prof, i2c_input=i2cinput.I2CInputSpec(keyboard=True, touchpad=False, poll_us=4000, sam_sp11=True))
+                xb.GUEST_PROFILE = prof
+            else:
+                # Start from the Boot 42 proven SP11 M1 profile (+ dcp/dcpext withdrawn for AdrenoDisplay)
+                # and attach AuxKC + Adreno X1-85 GPU (guest owns ring: ring_test=False, self_irq=False)
+                # + AdrenoDisplay 2880x1920!
+                xb.configure_guest('j700ap-26A428-xars-uniform-auxkc-installed-adreno-metal-display-sks-quiet-sp11')
+                adreno_spec = xb.GUEST_PROFILE.adreno
+                sets = tuple(gm1.XARS_MENU['j700ap-26A428-m1-quiet-rtc-acm-sep-xars']) + ('dcpext', 'dcp')
+                m1_base = gm1.compose('j700ap-26A428-m1-quiet-rtc-acm-sep-xars-nodcp', sets, rtc=True, acm=True, sep=True, xars=True)
+                prof = replace(
+                    gm1.bind_auxkc(m1_base),
+                    name=args.profile,
+                    adreno=adreno_spec,
+                    sip_lp_sip0=(1 << 1) if args.metal_oled else m1_base.sip_lp_sip0,
+                    trust_cache=gp.AugmentedTrustCacheSpec(m1_base.trust_cache) if args.metal_oled else m1_base.trust_cache,
+                )
+                if win_rec is not None:
+                    inst_ans = gp.J700_26A428_XARS_UNIFORM_AUXKC_INSTALLED.ans_boot
+                    ans_spec = replace(
+                        inst_ans,
+                        disk_sha256='',
+                        disk_bytes=win_rec['bytes'],
+                        window=True,
+                        window_guid=win_rec['partition_guid'],
+                        window_gpt=(
+                            '3b87a001-5b11-4a01-9c01-000000000001',
+                            '3b87a001-5b11-4a01-9c01-000000000002',
+                            '3b87a001-5b11-4a01-9c01-000000000003',
+                        ),
+                    )
+                    if args.nvme_attach_only:
+                        prof = replace(
+                            prof,
+                            sip_lp_sip0=(1 << 1) | (1 << 11),
+                            ans_boot=ans_spec,
+                        )
+                    else:
+                        rh_bytes = (ROOT / 'downloads/extracted/j700ap/basesystem-26A428.root-hash').read_bytes()
+                        rh_sha = hashlib.sha256(rh_bytes).hexdigest()
+                        vol_uuid = args.nvme_root_uuid or win_rec.get('root_volume_uuid') or 'A9037730-2821-4F3A-90DC-91BA521BB080'
+                        snap_name = args.nvme_root_snapshot or win_rec.get('root_snapshot_name') or ''
+                        prof = replace(
+                            prof,
+                            sip_lp_sip0=(1 << 1) | (1 << 11),
+                            root_hash=None,
+                            apfs_without_sep=True,
+                            ans_boot=ans_spec,
+                            installed_root=gp.InstalledRootSpec(
+                                payload_sha256=rh_sha,
+                                payload_bytes=len(rh_bytes),
+                                component='BaseSystem',
+                                component_sha256='',
+                                property_name='' if (snap_name or args.nvme_unsealed) else 'system-volume-auth-blob',
+                                system_uuid=vol_uuid,
+                                volume_group_uuid=vol_uuid,
+                                no_protected_data_recipe='/device-tree/osenvironments/darwinos-ramdisk-environment/no-protected-data-access',
+                                no_sep_firmware_recipe='/device-tree/osenvironments/darwinos-ramdisk-environment/no-sepfw-load-at-boot',
+                                root_snapshot_name=snap_name,
+                            ),
+                        )
+                if args.sam_input:
+                    import i2cinput
+                    prof = replace(prof, i2c_input=i2cinput.I2CInputSpec(keyboard=True, touchpad=False, poll_us=4000, sam_sp11=True))
+                xb.GUEST_PROFILE = prof
         else:
             xb.configure_guest(args.profile)
         xb.configure_txm_arena()
         xb.configure_adreno_va_wide(False)
         xb.HOST_TIMEBASE_HZ = 19_200_000
-        xb.place(GUEST_BASE, span=GUEST_SIZE + RESERVE_SIZE, guest_span=GUEST_SIZE)
+        xb.place(GUEST_BASE, span=guest_size + reserve_size, guest_span=guest_size)
         xb.FRAMEBUFFER = (info['fb_base'], info['fb_width'], info['fb_height'], fb_pitch, 32)
         if adopt_rec is not None:
             adreno.validate_adoption(adopt_rec, False, chip_id=xb.GUEST_PROFILE.adreno.chip_id)
@@ -292,37 +444,173 @@ def main() -> int:
         old_cmd = xb.BOOT_CMDLINE
         # serial=3 enables BOTH dockchannel-uart (required for -s RX auto-script!) and framebuffer console
         xb.BOOT_CMDLINE = old_cmd if args.metal_oled else old_cmd.replace('serial=3', 'serial=2')
-        if args.metal_oled:
+        if args.metal_oled and (win_rec is None or args.nvme_attach_only):
             xb.BOOT_CMDLINE += ' -s'
         if args.extra_boot_args:
             xb.BOOT_CMDLINE += ' ' + args.extra_boot_args.strip()
-        isc_path = str(ROOT / 'build/sp11-metal-isc.apfs') if args.metal_oled else args.isc
+        default_isc = str(ROOT / 'build/isc-three-role.apfs')
+        isc_path = (
+            args.isc if args.isc != default_isc
+            else (str(ROOT / 'build/sp11-metal-isc.apfs') if args.metal_oled else args.isc)
+        )
         ta_path = args.trust_additions or (
-            '/Users/saeed/Dev/wt-sp11-sam-metal/build/sp11-metal-oled-probe/trust-additions.json' if args.metal_oled else ''
+            str(ROOT / 'build/sp11-metal-oled-probe/trust-additions.json') if args.metal_oled else ''
         )
         trust_add = ta_path if ta_path else None
         os.environ['SNAP_NATIVE_CALLS'] = '1'
         os.environ['SNAP_SPTM_HVC_CALLS'] = '0'
         os.environ['SNAP_SEED'] = 'sp11-live-boot43'
+        if args.hide_amx:
+            os.environ['SNAP_HIDE_AMX'] = '1'
         try:
-            built = xb.build(
-                str(ROOT / 'downloads/extracted/j700ap/kernelcache.release.mac17p'),
-                auxkc=args.auxkc,
-                ramdisk=str(ROOT / 'downloads/extracted/j700ap/basesystem-26A428.apfs'),
-                root_hash=str(ROOT / 'downloads/extracted/j700ap/basesystem-26A428.root-hash'),
-                ramdisk_mode='iokit',
-                isc_image=isc_path if isc_path and Path(isc_path).is_file() else None,
-                trust_additions=trust_add,
-            )
+            if win_rec is not None and not args.nvme_attach_only:
+                rh_path = str(ROOT / ('downloads/extracted/j700ap/system-26A428.root-hash' if args.nvme_installed else 'downloads/extracted/j700ap/basesystem-26A428.root-hash'))
+                built = xb.build(
+                    str(ROOT / 'downloads/extracted/j700ap/kernelcache.release.mac17p'),
+                    auxkc=args.auxkc,
+                    ramdisk=None,
+                    root_hash=rh_path,
+                    ramdisk_mode='md0',
+                    isc_image=None,
+                    trust_additions=trust_add,
+                    sysreg_zero=True if args.sysreg_zero else None,
+                    refmod_skip=True if args.refmod_skip else None,
+                    user_4k=True if args.user_4k else None,
+                )
+            else:
+                built = xb.build(
+                    str(ROOT / 'downloads/extracted/j700ap/kernelcache.release.mac17p'),
+                    auxkc=args.auxkc,
+                    ramdisk=str(ROOT / 'downloads/extracted/j700ap/basesystem-26A428.apfs'),
+                    root_hash=str(ROOT / 'downloads/extracted/j700ap/basesystem-26A428.root-hash'),
+                    ramdisk_mode='iokit',
+                    isc_image=isc_path if isc_path and Path(isc_path).is_file() else None,
+                    trust_additions=trust_add,
+                    sysreg_zero=True if args.sysreg_zero else None,
+                    refmod_skip=True if args.refmod_skip else None,
+                    user_4k=True if args.user_4k else None,
+                )
         finally:
             xb.BOOT_CMDLINE = old_cmd
-            for k in ('SNAP_NATIVE_CALLS', 'SNAP_SPTM_HVC_CALLS', 'SNAP_SEED'):
+            for k in ('SNAP_NATIVE_CALLS', 'SNAP_SPTM_HVC_CALLS', 'SNAP_SEED', 'SNAP_HIDE_AMX'):
                 os.environ.pop(k, None)
+
+        if win_rec is not None:
+            import importlib.util, uuid as _uuid
+            import answindow, nvmesp11
+            spec_p = importlib.util.spec_from_file_location('sp11_nvme_provision', ROOT / 'tools/sp11-nvme-provision.py')
+            nvp = importlib.util.module_from_spec(spec_p); spec_p.loader.exec_module(nvp)
+            ans_base, ans_span = xb.ans_reservation()
+            verify_conv_mem(p, info, [(ans_base, ans_base + ans_span)])
+            print(f'=== Step 2b: Adopting SP11 Samsung NVMe into ANS window ({ans_base:#x}, writable={args.nvme_writable}) ===', flush=True)
+            nv_sess = sp11gpu.SP11Session(p, allow_writes=True)
+            nv_adopt = nvp.adopt_for_boot(p, nv_sess, win_rec, ans_base + answindow.WINDOW_DMA,
+                                          generation=1, writable=args.nvme_writable)
+            desc = answindow.layout(win_rec['bytes'], win_rec['isc_offset'], win_rec['isc_region'], win_rec['container_offset'])
+            ov_head, ov_tail = answindow.overlays(desc, *(_uuid.UUID(g) for g in xb.GUEST_PROFILE.ans_boot.window_gpt))
+            nv_params = answindow.nvmeh_params(nv_adopt, ans_base, xb.HOST_TIMEBASE_HZ, writable=args.nvme_writable)
+            eui_u64 = int(win_rec['eui64'], 16)
+            tgt = nvmesp11.pack_target({
+                'abi': nvmesp11.ABI, 'known': nvmesp11.K_ALL, 'segment': 6,
+                'ecam_base': 0x70000000, 'start_bus': 0, 'end_bus': 1, 'bdf': 0x0100,
+                'smmu_base': 0x15400000, 'stream_base': 0x60000, 'rid_base': 0, 'rid_count': 0x10000,
+                'eui64': eui_u64, 'generation': 1, 'reserved0': 0, 'reserved1': 0, 'reserved2': 0,
+            })
+            prot = [(pt['first_lba'], pt['last_lba']) for pt in win_rec['protected']]
+            rflags = nvmesp11.R_CLEAN | nvmesp11.R_DMA_PROVEN | (nvmesp11.R_WRITE_AUTH if args.nvme_writable else 0)
+            rec_blk = nvmesp11.pack_record({
+                'abi': nvmesp11.ABI, 'flags': rflags, 'generation': 1, 'segment': 6, 'bdf': 0x0100,
+                'ecam_base': 0x70000000, 'cfg_pa': 0x70100000, 'class_code': nvmesp11.NVME_CLASS,
+                'smmu_base': 0x15400000, 'smmu_mode': nvmesp11.SMMU_BYPASS, 'stream_id': 0x60100,
+                'eui64': eui_u64, 'lba_bytes': 512, 'metadata_bytes': 0, 'nsze': win_rec['nsze'],
+                'first_usable': 34, 'last_usable': win_rec['nsze'] - 34, 'protected_count': len(prot),
+            }, prot)
+            res_payload = bytearray(answindow.WINDOW_DMA)
+            res_payload[answindow.WINDOW_HEAD:answindow.WINDOW_HEAD + len(ov_head)] = ov_head
+            res_payload[answindow.WINDOW_TAIL:answindow.WINDOW_TAIL + len(ov_tail)] = ov_tail
+            res_payload[answindow.WINDOW_NVMEH:answindow.WINDOW_NVMEH + len(nv_params)] = nv_params
+            res_payload[nvmesp11.TARGET_OFFSET:nvmesp11.TARGET_OFFSET + len(tgt)] = tgt
+            res_payload[nvmesp11.RECORD_OFFSET:nvmesp11.RECORD_OFFSET + len(rec_blk)] = rec_blk
+            # Upload only non-zero 64 KiB chunks (head+tail GPT + params/target/record = ~0.2 MiB!)
+            for off in range(0, len(res_payload), 0x10000):
+                blk = bytes(res_payload[off:off + 0x10000])
+                if any(blk):
+                    p.writemem(ans_base + off, blk)
+                    nv_sess.dc_cvac(ans_base + off, len(blk))
+                elif off < answindow.WINDOW_HEAD or off == answindow.WINDOW_NVMEH:
+                    p.writemem(ans_base + off, blk)
+                    nv_sess.dc_cvac(ans_base + off, len(blk))
+            print(f'  NVMe ANS2 window armed at {ans_base:#x} (DMA queues at {ans_base+answindow.WINDOW_DMA:#x}, protected={len(prot)} extents)', flush=True)
 
         built['watchdog'] = args.watchdog
         built['let_panic'] = True
         if any(m.kind == devicemodel.SPMI_PMU_RTC_V1 for m in built.get('device_models', ())):
             built['device_models'] = devicemodel.seed_rtc_models(built['device_models'], int(time.time() * 1_000_000))
+        if args.wdt_no_allcpu_wait:
+            # AppleARMWatchdogTimer::start (26A428, 0xfffffe0008ba6fe0): skip waitForMatchingService(gIOAllCPUInitializedKey, -1)
+            # straight to 0xfffffe0008ba7044 (IOWatchdog::start) on single-core SP11 boots. Witness-checked.
+            witness = struct.pack('<4I', 0xb0ff9ca8, 0xf9433908, 0xf9400100, 0xd2800001)
+            patched = 0
+            for c_pa, c_buf in list(built['chunks'].items()):
+                if not isinstance(c_buf, (bytes, bytearray)) or len(c_buf) < 0x100000:
+                    continue
+                idx = c_buf.find(witness)
+                if idx >= 0:
+                    assert c_buf.find(witness, idx + 4) < 0, 'ambiguous AppleARMWatchdogTimer witness'
+                    mv = bytearray(c_buf)
+                    struct.pack_into('<I', mv, idx, 0x14000019)  # b +0x64 -> 0xfffffe0008ba7044
+                    built['chunks'][c_pa] = bytes(mv)
+                    patched += 1
+                    print(f'  wdt-no-allcpu-wait: patched AppleARMWatchdogTimer at PA {c_pa + idx:#x} (b +0x64 -> IOWatchdog::start)', flush=True)
+            assert patched == 1, f'wdt-no-allcpu-wait expected 1 site, found {patched}'
+        if args.txm_reduced_security or args.wdt_no_pmu:
+            import appledt
+            dt_obj = appledt.DeviceTree(bytes(built['chunks'][xb.DEVICETREE_PA]))
+            old_dt_len = len(built['chunks'][xb.DEVICETREE_PA])
+            edits = []
+            if args.txm_reduced_security:
+                dt_obj.put('/device-tree/chosen/asmb', 'lp-smb0', struct.pack('<I', 1))
+                edits.append('/chosen/asmb/lp-smb0=1')
+            if args.wdt_no_pmu and '/device-tree/arm-io/wdt' in dt_obj.nodes:
+                dt_obj.put('/device-tree/arm-io/wdt', 'no-pmu', struct.pack('<I', 1))
+                edits.append('/arm-io/wdt/no-pmu=1')
+            new_dt_bytes = dt_obj.serialize()
+            assert xb.DEVICETREE_PA + len(new_dt_bytes) <= xb.HANDOFF_PA + xb.HANDOFF_SPAN
+            ba_chunk = bytearray(built['chunks'][xb.HANDOFF_PA + 0x1000])
+            assert struct.unpack_from('<I', ba_chunk, 0x68)[0] == old_dt_len
+            struct.pack_into('<I', ba_chunk, 0x68, len(new_dt_bytes))
+            built['chunks'][xb.HANDOFF_PA + 0x1000] = bytes(ba_chunk)
+            built['chunks'][xb.DEVICETREE_PA] = new_dt_bytes
+            print(f'  DT {", ".join(edits)} (DT {old_dt_len} -> {len(new_dt_bytes)} B)', flush=True)
+        if args.txm_native_image:
+            txm_path = Path(args.txm_native_image)
+            txm_work = work_base + work_size - 0x300000
+            tree_bytes = built['chunks'][xb.DEVICETREE_PA]
+            # Place TXM native helper inside the live UEFI stage window (above monitor + trampoline).
+            # If the prebuilt binary was linked at 0xccc00000 and 0xccc00000 fits in stage_base, use it
+            # directly; otherwise relocate live from downloads/extracted/j700ap/txm.macosx.release.
+            txm_img = txm_path.read_bytes()
+            txm_base = 0xccc00000
+            if not (info['stage_base'] <= txm_base and txm_base + len(txm_img) <= info['stage_base'] + info['stage_size']):
+                import txmnative
+                txm_base = (info['stage_base'] + 0x100000 + 0xffff) & ~0xffff
+                raw_txm = (ROOT / 'downloads/extracted/j700ap/txm.macosx.release').read_bytes()
+                bridge_bytes = txm_img[0x100000:]
+                txm_img, _, _ = txmnative.relocate(raw_txm, base=txm_base, bridge=bridge_bytes)
+                print(f'  TXM native Image4 helper dynamically relocated to {txm_base:#x} (inside stage {info["stage_base"]:#x})', flush=True)
+            assert info['stage_base'] <= txm_base and txm_base + len(txm_img) <= info['stage_base'] + info['stage_size']
+            assert 0 < len(tree_bytes) <= 0x100000
+            upload_bytes(p, txm_base, txm_img)
+            p.request(0x308, txm_base, len(txm_img))
+            p.request(0x309, txm_base, len(txm_img))
+            # Zero 2 MiB crypto workspace + copy actual guest device tree at +0x200000
+            zero1m = bytes(1 << 20)
+            p.writemem(txm_work, zero1m)
+            p.writemem(txm_work + (1 << 20), zero1m)
+            p.writemem(txm_work + 0x200000, tree_bytes + bytes(0x100000 - len(tree_bytes)))
+            p.request(0x308, txm_work, 0x300000)
+            built['txm_native'] = (txm_base, txm_work, 0x300000, len(tree_bytes))
+            print(f'  TXM native Image4 helper uploaded at {txm_base:#x} ({len(txm_img)} B), workspace {txm_work:#x}, DT {len(tree_bytes)} B', flush=True)
         built['chunks'][xb.PARAMS_PA] = xb.params_blob(built)
         lay = ch.layout_of(xb)
         writes = ch.gather(built, lay)
@@ -336,8 +624,15 @@ def main() -> int:
         step = 1 << 20
         for start, kind, data in runs:
             sz = len(data)
-            if not args.no_cache and sz >= (256 << 20) and run_cached(p, start, data):
-                print(f'  RAMDISK+ISC CACHE HIT at {start:#x} ({sz >> 20} MiB skipped!)', flush=True)
+            if not args.no_cache and sz >= (512 << 20) and run_cached(p, start, data):
+                # Re-upload only the leading 6 MiB SEP preload (freed by AppleSEPManager on boot),
+                # keeping the 2.8 GiB BaseSystem RAMDisk cached in RAM!
+                sep_refresh = min(0x600000, sz)
+                for roff in range(0, sep_refresh, step):
+                    n = min(step, sep_refresh - roff)
+                    blk = bytes(data.read_at(roff, n)) if hasattr(data, 'read_at') else bytes(memoryview(data).cast('B')[roff:roff + n])
+                    p.writemem(start + roff, blk)
+                print(f'  RAMDISK+ISC CACHE HIT at {start:#x} (refreshed 6 MiB SEP, {(sz - sep_refresh) >> 20} MiB skipped!)', flush=True)
                 continue
             off = 0
             while off < sz:
@@ -356,9 +651,9 @@ def main() -> int:
         print(f'Guest upload done in {time.monotonic() - t_up:.1f} s', flush=True)
 
         # Zero monitor report (64K) and upload monitor + trampoline into executable stage_base
-        out_pa = SCRATCH_BASE
-        stack_top = SCRATCH_BASE + 0x20000
-        cfg_pa = SCRATCH_BASE + 0x20000
+        out_pa = scratch_base
+        stack_top = scratch_base + 0x20000
+        cfg_pa = scratch_base + 0x20000
         tramp_pa = info['stage_base']
         mon_pa = info['stage_base'] + 0x10000
 
@@ -379,11 +674,84 @@ def main() -> int:
             raise RuntimeError(f'trampoline pre-flight failed: got {probe_ret:#x}, expected 0x1002')
         print('Trampoline pre-flight PASS (0x1002)!', flush=True)
 
+        host_cpus_pa = 0
+        if args.smp_cores:
+            if not (2 <= args.smp_cores <= 6):
+                raise ValueError('--smp-cores must be between 2 and 6')
+            # Verified live from SP11 GICR_TYPER (0x17080000, stride 0x40000):
+            sp11_aff = [0x00000, 0x00100, 0x00200, 0x00300, 0x10000, 0x10100]
+            sp11_gicr = [0x17080000 + i * 0x40000 for i in range(6)]
+            smp_mask = ((1 << args.smp_cores) - 1) & ~1
+            host_cpus_pa = cfg_pa + 0x100
+            # struct secondary_config: magic, size(160), boot_affinity(filled at EL2), mask,
+            # regime[4](filled at EL2), affinity[6], redistributor[6]
+            hc_bytes = struct.pack(
+                '<8Q6Q6Q',
+                0x31504d5350414e53, 160, 0, smp_mask,
+                0, 0, 0, 0,
+                *sp11_aff, *sp11_gicr,
+            )
+            p.writemem(host_cpus_pa, hc_bytes)
+            p.request(0x308, host_cpus_pa, len(hc_bytes))
+            if args.smp_cores > 4:
+                # Install persistent EL2 WFE park stub at stage_base + 0x3E4000 (above monitor + TXM)
+                # and populate park table at park_table_pa (default 0xfd0000400, above 27 GiB RAM).
+                park_stub_pa = (info['stage_base'] + 0x3E4000) & ~0xFFF
+                park_code = struct.pack(
+                    '<11I',
+                    0xAA0003F3,  # mov x19, x0
+                    0xD503205F,  # wfe
+                    0xD50B7E33,  # dc civac, x19
+                    0xD5033F9F,  # dsb sy
+                    0xF9400661,  # ldr x1, [x19, #8]  (entry)
+                    0xB4FFFF81,  # cbz x1, -16 (wfe)
+                    0xF9400A60,  # ldr x0, [x19, #16] (arg0)
+                    0xF900067F,  # str xzr, [x19, #8]
+                    0xD50B7A33,  # dc cvac, x19
+                    0xD5033F9F,  # dsb sy
+                    0xD61F0020,  # br x1
+                )
+                p.writemem(park_stub_pa, park_code)
+                p.flush_code(park_stub_pa, len(park_code))
+                # If Cluster-1 cores are still parked in legacy 0xa2b000400 from an earlier 6 GiB boot,
+                # migrate them seamlessly into park_table_pa before guest RAM is used!
+                old_park_pa = 0xA2B000400
+                sev_pa = (info['stage_base'] + 0x3E5000) & ~0xFFF
+                migrated = []
+                if park_table_pa != old_park_pa:
+                    p.writemem(sev_pa, struct.pack('<2I', 0xD503209F, 0xD65F03C0))
+                    p.flush_code(sev_pa, 8)
+                for slot_idx in range(4, 12):
+                    slot_pa = park_table_pa + slot_idx * 64
+                    p.request(0x30A, slot_pa, 64)
+                    cur_magic = struct.unpack('<Q', p.readmem(slot_pa, 8))[0]
+                    if cur_magic != 0x5041524B31535031:
+                        p.writemem(slot_pa, struct.pack('<8Q', 0, 0, 0, park_stub_pa, 0, 0, 0, 0))
+                    else:
+                        p.writemem(slot_pa + 24, struct.pack('<Q', park_stub_pa))
+                    p.request(0x308, slot_pa, 64)
+                    if park_table_pa != old_park_pa and cur_magic != 0x5041524B31535031:
+                        old_slot_pa = old_park_pa + slot_idx * 64
+                        p.request(0x30A, old_slot_pa, 64)
+                        if struct.unpack('<Q', p.readmem(old_slot_pa, 8))[0] == 0x5041524B31535031:
+                            p.writemem(slot_pa, struct.pack('<8Q', 0x5041524B31535031, 0, 0, park_stub_pa, 0, 0, 0, 0))
+                            p.request(0x308, slot_pa, 64)
+                            p.writemem(old_slot_pa + 16, struct.pack('<Q', slot_pa))
+                            p.request(0x308, old_slot_pa, 64)
+                            p.writemem(old_slot_pa, struct.pack('<2Q', 0, park_stub_pa))
+                            p.request(0x308, old_slot_pa, 64)
+                            p.call(sev_pa, 0, timeout=5)
+                            time.sleep(0.02)
+                            migrated.append(slot_idx)
+                mig_msg = f' (migrated slots {migrated} from 0xa2b000400)' if migrated else ''
+                print(f'Cluster-1 WFE park armed: stub={park_stub_pa:#x} table={park_table_pa:#x}{mig_msg}', flush=True)
+            print(f'SMP armed: {args.smp_cores} physical Oryon v1 cores (mask={smp_mask:#x}, host_cpus={host_cpus_pa:#x})', flush=True)
+
         cfg_bytes = struct.pack(
-            '<16Q',
-            LIVE_CFG_MAGIC, mon_pa, out_pa, WORK_BASE, WORK_SIZE, xb.PARAMS_PA,
+            '<17Q',
+            LIVE_CFG_MAGIC, mon_pa, out_pa, work_base, work_size, xb.PARAMS_PA,
             stack_top, 0x17000000, 0x17090000,
-            0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, host_cpus_pa,
         )
         p.writemem(cfg_pa, cfg_bytes)
         p.request(0x308, cfg_pa, len(cfg_bytes))
@@ -394,8 +762,8 @@ def main() -> int:
         dt_run = time.monotonic() - t_run
         print(f'Returned cleanly to Q1N1-CDC in {dt_run:.1f} s! launch_ret={call_ret:#x}', flush=True)
 
-        p.request(0x30A, cfg_pa, 128)
-        cfg_out = struct.unpack('<16Q', p.readmem(cfg_pa, 128))
+        p.request(0x30A, cfg_pa, 136)
+        cfg_out = struct.unpack('<17Q', p.readmem(cfg_pa, 136))
         mon_ret, t0, t1, status, entered = cfg_out[9], cfg_out[10], cfg_out[11], cfg_out[12], cfg_out[13]
         print(f'Monitor: ret={mon_ret:#x} status={status:#x} entered={entered:#x} elapsed={(t1 - t0) / 19.2e6:.2f}s')
 
@@ -413,13 +781,34 @@ def main() -> int:
             if not kind:
                 continue
             counts[kind] = counts.get(kind, 0) + 1
-            if kind in (45, 46, 47, 48, 49, 51, 58, 59, 9, 12):
+            if kind in (45, 46, 47, 48, 49, 51, 58, 59, 9, 12) or (args.smp_cores and kind in (5, 7, 10)):
                 adreno_events.append((i, kind, ev[1:]))
         print('Event summary:', {EVENTS.get(k, str(k)): v for k, v in sorted(counts.items())})
         if adreno_events:
             print(f'--- GPU / AuxKC / notable events ({len(adreno_events)}) ---')
             for i, kind, vals in adreno_events[:40]:
                 print(f'  [{i:3d}] {EVENTS.get(kind, str(kind))}: {[hex(x) for x in vals]}')
+        if args.smp_cores:
+            # CONTEXT_SECONDARY_BASE = 1802088 (static_assert in probes/xnuboot/context.c)
+            p.request(0x30A, work_base + 1802088, 64)
+            sec_base = struct.unpack('<Q', p.readmem(work_base + 1802088, 8))[0]
+            print(f'--- SMP secondary records (secondary_base={sec_base:#x}) ---', flush=True)
+            if sec_base:
+                for sl in range(1, args.smp_cores):
+                    s_pa = sec_base + sl * 4096
+                    p.request(0x30A, s_pa, 37 * 8)
+                    sw = struct.unpack('<37Q', p.readmem(s_pa, 37 * 8))
+                    # struct secondary: regime[4], cpu, stack, aff, gicr, vec, cb, stop_cb,
+                    # [11]phase, [12]error, [13]obs_aff, [14]obs_sp, [15]grp, [16]prio, [17]waker,
+                    # [18]gic_saved, [19]cleanup, [20]on_res, [21]off_res, [22]aff_res,
+                    # [23]prep_res, [24]entered, [25]fin_res
+                    print(
+                        f'  CPU[{sl}] aff={sw[6]:#x} phase={sw[11]} err={sw[12]:#x} '
+                        f'on={sw[20]:#x} off={sw[21]:#x} aff_res={sw[22]:#x} '
+                        f'prep={sw[23]:#x} entered={sw[24]} fin={sw[25]:#x} '
+                        f'obs_aff={sw[13]:#x} gic_saved={sw[18]} cleanup={sw[19]}',
+                        flush=True,
+                    )
 
         # Monitor console (CONSOLE_OFFSET = log_off + 512*48)
         con_off = log_off + 512 * 48
@@ -428,9 +817,31 @@ def main() -> int:
             print('--- Monitor console ---')
             print(con.strip())
 
+        if ans_base is not None:
+            import answindow
+            p.request(0x30A, ans_base + answindow.WINDOW_NVMEH, 0x120)
+            nv_dec = answindow.decode_nvmeh(p.readmem(ans_base + answindow.WINDOW_NVMEH, 0x120))
+            st = nv_dec['state']
+            print(f'NVMe ANS2 state: status={st["status"]} prepare={st["prepare"] if st["prepare"] < (1<<63) else st["prepare"]-(1<<64)} '
+                  f'reads={st["reads"]} read_bytes={st["read_bytes"]} writes={st["writes"]} write_bytes={st["write_bytes"]} '
+                  f'flushes={st["flushes"]} errors={st["errors"]} refused={st["refused"]} csts={st["csts"]:#x}', flush=True)
+
         print('=== Step 5: Dumping live macOS kernel msgbuf & loaded kexts ===', flush=True)
         dump_msgbuf_and_kexts(p, ttbr1_root, Path(args.msgbuf_out))
     finally:
+        if sam_saved is not None:
+            try:
+                voted_here, s_cfg, s_m, s_n, s_d = sam_saved
+                G = 0x00100000
+                p.write32(G + 0x42290, s_m); p.write32(G + 0x42294, s_n); p.write32(G + 0x42298, s_d)
+                p.write32(G + 0x4228C, s_cfg); p.write32(G + 0x42288, 1)
+                for _ in range(50):
+                    if (p.read32(G + 0x42288) & 1) == 0: break
+                    time.sleep(0.0001)
+                if voted_here:
+                    p.write32(G + 0x52020, p.read32(G + 0x52020) & ~(1 << 12))
+            except Exception as e:
+                print(f'SAM clock restore warning: {e}', flush=True)
         if not args.no_gpu and not args.keep_gpu:
             print('=== Step 6: Pre-quiesce GPU state & clean quiesce ===', flush=True)
             try:
@@ -455,7 +866,7 @@ def main() -> int:
                         # Clear RBBM_GBIF_HALT written by monitor adreno_quiesce() so PREPARE_SLUMBER succeeds
                         sess.wr32(sp11gpu.RBBM_GBIF_HALT, 0)
                 q_out: dict = {}
-                sp11gpu.cmd_quiesce(sess, q_out, argparse.Namespace(arena=hex(GPU_ARENA_BASE)))
+                sp11gpu.cmd_quiesce(sess, q_out, argparse.Namespace(arena=hex(gpu_arena_base)))
                 print(f'Quiesced: cx_gdscr={q_out.get("cx_gdscr_after")} steps={q_out.get("steps")}')
             except Exception as exc:
                 print(f'Quiesce warning: {exc}')
