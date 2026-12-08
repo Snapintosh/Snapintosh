@@ -28,6 +28,7 @@ import q1n1proxy as qp        # noqa: E402
 import sp11gpu                # noqa: E402
 import xnuboot as xb          # noqa: E402
 import adreno                 # noqa: E402
+import displaytiming          # noqa: E402
 import devicemodel            # noqa: E402
 import guestprofile_m1 as gm1 # noqa: E402
 import sp11_stick_bundle_chunks as ch  # noqa: E402
@@ -249,6 +250,8 @@ def main() -> int:
     ap.add_argument('--watchdog', type=int, default=90, help='guest time box in seconds')
     ap.add_argument('--extra-boot-args', default='', help='extra words appended to boot-args')
     ap.add_argument('--gpu-opp', type=int, default=1, help='Adreno X1-85 GPU OPP index (1=300MHz default, 2=390MHz, 3=550MHz, 4=687MHz)')
+    ap.add_argument('--gpu-va-wide', action='store_true', help='enable 16 GiB CB0 T0SZ=30 GPU VA window (pairs with ADRENO_VA_WIDE=1 / SNAP_ADRENO_COHERENT=1)')
+    ap.add_argument('--present-beam', action='store_true', help='expose read-only DPU INTF_5 page (0x0AE3A000) for ADRENO_BEAM=1 / ADRENO_PRESENT_EARLY_DONE=1')
     ap.add_argument('--no-gpu', action='store_true', help='skip sp11gpu.py up (for non-Adreno profiles)')
     ap.add_argument('--keep-gpu', action='store_true', help='do not quiesce GPU after monitor returns')
     ap.add_argument('--msgbuf-out', default='/tmp/sp11-live-msgbuf.txt')
@@ -261,8 +264,10 @@ def main() -> int:
     reserve_size = RESERVE_SIZE if args.guest_ram_gb == 6 else max(RESERVE_SIZE, xb.bootstrap_reserve(guest_size))
     work_base = (GUEST_BASE + guest_size + reserve_size + 0xFFFF) & ~0xFFFF
     work_size = WORK_SIZE
-    scratch_base = SCRATCH_BASE if args.guest_ram_gb == 6 else ((work_base + work_size + 0x01000000 + 0xFFFFF) & ~0xFFFFF)
-    gpu_arena_base = GPU_ARENA_BASE if args.guest_ram_gb == 6 else ((scratch_base + 0x01000000 + 0xFFFFF) & ~0xFFFFF)
+    # When --gpu-va-wide is enabled, reserve ~32 MiB after ANS2 for xb.gpu_pool_reservation().
+    extra_pool_gap = 0x03000000 if args.gpu_va_wide else 0
+    scratch_base = SCRATCH_BASE if (args.guest_ram_gb == 6 and not args.gpu_va_wide) else ((work_base + work_size + 0x01000000 + extra_pool_gap + 0xFFFFF) & ~0xFFFFF)
+    gpu_arena_base = GPU_ARENA_BASE if (args.guest_ram_gb == 6 and not args.gpu_va_wide) else ((scratch_base + 0x01000000 + 0xFFFFF) & ~0xFFFFF)
     park_table_pa = int(args.park_table, 0)
 
     # Coordinate exclusive USB-C proxy ownership with tools/sp11-keepalive.py.
@@ -274,16 +279,16 @@ def main() -> int:
     fb_pitch = info.get('fb_stride', info['fb_width']) * 4
     print(f'Connected SP11-Q1N1-EL2: EL={info["current_el"]} fb={info["fb_base"]:#x} ({info["fb_width"]}x{info["fb_height"]} pitch={fb_pitch}) stage={info["stage_base"]:#x}')
     print(f'Memory layout ({args.guest_ram_gb} GiB guest): guest={GUEST_BASE:#x}..{GUEST_BASE+guest_size:#x} work={work_base:#x} scratch={scratch_base:#x} gpu={gpu_arena_base:#x} park={park_table_pa:#x}', flush=True)
+    gpu_arena_size = (32 << 20) if args.gpu_va_wide else (16 << 20)
     verify_conv_mem(p, info, [
-        (GUEST_BASE, work_base + work_size),
-        (scratch_base, scratch_base + 0x100000),
-        (gpu_arena_base, gpu_arena_base + (16 << 20)),
+        (GUEST_BASE, scratch_base + 0x100000),
+        (gpu_arena_base, gpu_arena_base + gpu_arena_size),
         (park_table_pa & ~0xFFF, (park_table_pa & ~0xFFF) + 0x1000),
     ])
 
     adopt_rec = None
     if not args.no_gpu:
-        print(f'=== Step 1: Bringing Adreno X1-85 live (arena {gpu_arena_base:#x}, 16 MiB) ===', flush=True)
+        print(f'=== Step 1: Bringing Adreno X1-85 live (arena {gpu_arena_base:#x}, {gpu_arena_size >> 20} MiB{", VA_WIDE" if args.gpu_va_wide else ""}) ===', flush=True)
         sess = sp11gpu.SP11Session(p, allow_writes=True)
         up_ns = argparse.Namespace(
             fw_dir=str(ROOT / 'downloads/firmware'),
@@ -291,6 +296,7 @@ def main() -> int:
             arena=hex(gpu_arena_base),
             max_temp=75.0,
             gpu_opp=args.gpu_opp,
+            va_wide=args.gpu_va_wide,
         )
         up_out: dict = {}
         sp11gpu.cmd_up(sess, up_out, up_ns)
@@ -433,12 +439,13 @@ def main() -> int:
         else:
             xb.configure_guest(args.profile)
         xb.configure_txm_arena()
-        xb.configure_adreno_va_wide(False)
+        xb.configure_adreno_va_wide(args.gpu_va_wide)
+        xb.DISPLAY_TIMING = displaytiming.SPEC if args.present_beam else None
         xb.HOST_TIMEBASE_HZ = 19_200_000
         xb.place(GUEST_BASE, span=guest_size + reserve_size, guest_span=guest_size)
         xb.FRAMEBUFFER = (info['fb_base'], info['fb_width'], info['fb_height'], fb_pitch, 32)
         if adopt_rec is not None:
-            adreno.validate_adoption(adopt_rec, False, chip_id=xb.GUEST_PROFILE.adreno.chip_id)
+            adreno.validate_adoption(adopt_rec, args.gpu_va_wide, chip_id=xb.GUEST_PROFILE.adreno.chip_id)
             xb.ADRENO_RECORD = adopt_rec
 
         old_cmd = xb.BOOT_CMDLINE
