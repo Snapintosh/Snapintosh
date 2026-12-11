@@ -342,16 +342,46 @@ extern "C" unsigned sp11NvmeRootGptCheck(void)
 {
     if (!gNvme.ready)
         return 1u;
+    /* Verify Primary GPT header + entry array CRC32s without mutating ctrl->fence_armed. */
     static uint8_t hdrBuf[4096];
+    static uint8_t entBuf[512];
     IOLockLock(gNvme.lock);
-    int rc = sp11_nvme_parse_gpt(&gNvme.ctrl);
-    int rc2 = (rc == SP11_NVME_OK) ? sp11_nvme_read(&gNvme.ctrl, 1u, 1u, hdrBuf) : rc;
-    IOLockUnlock(gNvme.lock);
-    if (rc != SP11_NVME_OK || rc2 != SP11_NVME_OK)
+    int rc = sp11_nvme_read(&gNvme.ctrl, 1u, 1u, hdrBuf);
+    if (rc != SP11_NVME_OK) {
+        IOLockUnlock(gNvme.lock);
         return 2u;
-    if (readLe32(hdrBuf + 16u) != gNvme.bootHdrCrc)
+    }
+    const uint32_t hsz = readLe32(hdrBuf + 12u);
+    const uint32_t hcrc = readLe32(hdrBuf + 16u);
+    const uint64_t peLba = uint64_t(readLe32(hdrBuf + 72u)) | (uint64_t(readLe32(hdrBuf + 76u)) << 32);
+    const uint32_t nEnt = readLe32(hdrBuf + 80u);
+    const uint32_t entSz = readLe32(hdrBuf + 84u);
+    const uint32_t ecrc = readLe32(hdrBuf + 88u);
+    if (hsz < 92u || hsz > 512u || hcrc != gNvme.bootHdrCrc || ecrc != gNvme.bootEntCrc ||
+        entSz != 128u || nEnt == 0u || nEnt > 128u) {
+        IOLockUnlock(gNvme.lock);
         return 3u;
-    if (readLe32(hdrBuf + 88u) != gNvme.bootEntCrc || gNvme.ctrl.gpt_part_count != gNvme.bootNumParts)
-        return 5u;
-    return 0u;
+    }
+    hdrBuf[16] = hdrBuf[17] = hdrBuf[18] = hdrBuf[19] = 0u;
+    if (sp11_nvme_crc32(hdrBuf, hsz) != hcrc) {
+        IOLockUnlock(gNvme.lock);
+        return 3u;
+    }
+    const uint32_t totalBytes = nEnt * entSz;
+    const uint32_t secBytes = gNvme.ctrl.lba_bytes;
+    uint32_t crcState = 0xFFFFFFFFu;
+    uint32_t rem = totalBytes;
+    uint64_t curLba = peLba;
+    while (rem > 0u) {
+        if (sp11_nvme_read(&gNvme.ctrl, curLba, 1u, entBuf) != SP11_NVME_OK) {
+            IOLockUnlock(gNvme.lock);
+            return 4u;
+        }
+        uint32_t take = rem < secBytes ? rem : secBytes;
+        crcState = sp11_nvme_crc32_update(crcState, entBuf, take);
+        rem -= take;
+        curLba++;
+    }
+    IOLockUnlock(gNvme.lock);
+    return (~crcState) == ecrc ? 0u : 5u;
 }
