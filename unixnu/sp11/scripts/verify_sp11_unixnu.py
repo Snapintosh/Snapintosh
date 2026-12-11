@@ -504,8 +504,13 @@ def check_host_prereqs() -> list[dict[str, str]]:
         found = shutil.which(tool)
         checks.append((tool, bool(found), found or "not found", required))
 
-    llvm_dir = Path("/opt/homebrew/opt/llvm/bin/ld.lld")
-    checks.append(("homebrew-llvm-lld", llvm_dir.is_file(), str(llvm_dir) if llvm_dir.is_file() else "not found", True))
+    lld_path = (
+        shutil.which("lld-link")
+        or shutil.which("ld.lld")
+        or (str(Path("/opt/homebrew/opt/lld/bin/lld-link")) if Path("/opt/homebrew/opt/lld/bin/lld-link").is_file() else "")
+        or (str(Path("/opt/homebrew/opt/llvm/bin/ld.lld")) if Path("/opt/homebrew/opt/llvm/bin/ld.lld").is_file() else "")
+    )
+    checks.append(("homebrew-llvm-lld", bool(lld_path), lld_path or "not found", True))
 
     iphoneos_sdk = subprocess.run(
         ["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], capture_output=True, text=True, check=False

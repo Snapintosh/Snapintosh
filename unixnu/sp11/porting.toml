@@ -10,22 +10,23 @@
 schema_version = 1
 
 [device]
-name = "Microsoft Surface Pro 11 (Denali, OLED)"
-soc = "Qualcomm Snapdragon X1E80100 (Hamoa)"
+name = "surface-pro-11"
+soc = "X1E80100"
 os_profile = "macos-27.3-26C5035r"
-summary = "Experimental native EL1 4 KiB XNU (xnu-12377) + DarwinBoot port scaffolded offline from verified SP11 hardware maps and Yoga Slim 7x Hamoa deltas; Hardware status: NOT RUN."
+summary = "Microsoft Surface Pro 11 (Denali, OLED): experimental native EL1 4 KiB XNU (xnu-12377) + DarwinBoot port scaffolded offline from verified SP11 hardware maps and Yoga Slim 7x Hamoa deltas; Hardware status: NOT RUN."
 
 [[area]]
 id = "configuration"
 status = "planned"
-components = ["ArmDTPlatform", "ArmCpu", "RamBlock", "XnuPrelink", "DarwinBoot"]
+components = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot"]
 paths = [
-  "unixnu/sp11/board.toml",
-  "unixnu/sp11/feeds.toml",
-  "unixnu/sp11/configs/sp11_macos_defconfig",
-  "unixnu/sp11/dts/sp11_denali.dts",
-  "unixnu/sp11/patches/manifest.json",
-  "unixnu/sp11/include/sp11_hw_map.h",
+  "board.toml",
+  "feeds.toml",
+  "configs/sp11_macos_defconfig",
+  "dts/sp11_denali.dts",
+  "patches/manifest.json",
+  "include/sp11_hw_map.h",
+  "scripts/build-sp11-stage1-stubs.py",
 ]
 inputs = ["Local macOS 27 IPSW (never committed)", "Local Xcode macosx/iphoneos SDKs"]
 configuration = ["schema_version = 2 board.toml", "Stage 1 4 KiB native ARM64e defconfig"]
@@ -95,8 +96,8 @@ evidence = []
 [[area]]
 id = "storage"
 status = "planned"
-components = ["RamBlock"]
-paths = ["unixnu/sp11/dts/sp11_denali.dts", "unixnu/sp11/include/sp11_hw_map.h"]
+components = []
+paths = ["dts/sp11_denali.dts", "include/sp11_hw_map.h"]
 inputs = ["Stage 1: external USB-C mass storage or ramdisk", "Stage 2: Samsung NVMe on PCIe6a (144d:a80b, GPT Entry #5)"]
 configuration = ["Stage 1: RamBlock / external USB BOT only (zero internal NVMe writes)", "Stage 2: PCIe6a ECAM 0x70000000 seg 6, RP 17cb:0111, EP 144d:a80b, SMMUv3 0x15400000 StreamID base 0x60000"]
 procedure = ["Stage 1 boots read-only from external media; Stage 2 validates read-only NVMe identify + GPT partition fence before any RW APFS mount."]
@@ -202,8 +203,8 @@ evidence = []
 id = "audio"
 status = "planned"
 components = []
-paths = []
-inputs = []
+paths = ["board.toml"]
+inputs = ["Deferred beyond Stage 3 (24 MHz scaled timebase preserved in board.toml)"]
 configuration = ["Out of scope for Stages 0..3; 24 MHz scaled timebase preserves CoreAudio clock invariants."]
 procedure = ["Deferred beyond Stage 3."]
 findings = ["UniXNU documents that CoreAudio requires the 24 MHz scaled timebase (timebase-hz=19200000)."]
