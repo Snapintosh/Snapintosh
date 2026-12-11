@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+# Ordered Surface Pro 11 board-specific XNU patch series (Stage 1).
+# Keep Stage 1 minimal and aligned with unixnu/sp11/patches/manifest.json:
+#   1. macos-4k-stack-alignment.patch (from ccmd16/UniXNU-yoga-slim7x@4ded231b)
+# Stage 2/3 SP11 drivers (NVMe PCIe6a, SAM UART2 HID, DPU 120 Hz, WCN7850) are built as
+# opt-in static kernel archives rather than invasive XNU core patches.
+macos-4k-stack-alignment.patch

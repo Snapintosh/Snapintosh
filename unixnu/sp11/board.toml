@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: MIT
+# Microsoft Surface Pro 11 (Denali, Snapdragon X Elite X1E80100) UniXNU board profile.
+# Schema conforms to UniXNU/UniXNU board.toml schema_version = 2 (pinned @ 7b1237932be1).
+# Hardware status for UniXNU boot: NOT RUN (Stage 0/1 offline scaffold).
+#
+# Notes:
+# - Stock Surface UEFI enters EFI applications at EL1 under Gunyah (Secure Boot OFF).
+#   Upstream DarwinBoot accepts CurrentEL == 1 natively without slbounce or tcblaunch.exe.
+# - SP11 has no exposed debug UART (uart2 = Surface SAM EC, uart14 = WCN7850 BT), so
+#   Stage 1 uses the UEFI GOP BGRA8888 framebuffer console (2880x1920, vc-text=1, serial=0).
+# - Native 4 KiB bootstrap tables cover at most 6 GiB (0x180000000); keep window-auto=0
+#   and use_contiguous_hint=0 until high-bank outside-range adoption is qualified on hardware.
+
+schema_version = 2
+
+[board]
+name = "surface-pro-11"
+soc = "X1E80100"
+soc_source = "sm8750"
+os_profile = "macos-27.3-26C5035r"
+description = "Microsoft Surface Pro 11 (Denali, Snapdragon X1E80100, Adreno X1-85, 2880x1920 OLED): experimental native EL1 4 KiB macOS bring-up via stock ARM64 UEFI"
+kit = "surface-pro-11"
+example = false
+
+[components]
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "RamBlock",
+  "XnuPrelink",
+  "DarwinBoot",
+]
+
+[kernel]
+defconfig = "sp11_macos_defconfig"
+config_fragments = [
+  "arch:configs/common.config",
+  "soc:configs/sm8750.config",
+  "os:configs/macos.config",
+]
+patch_series = [
+  "arch:patches/xnu/series",
+  "device:patches/xnu/hamoa-series",
+  "os:patches/xnu/series",
+  "device:patches/xnu/series",
+]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "build-libpthread-kernel.py",
+]
+
+[device_tree]
+source = "device:dts/sp11_denali.dts"
+include_dirs = ["device:dts"]
+
+[payload]
+volume = "SP11XNU"
+size_mib = 200
+loader = "payload"
+title = "UniXNU macOS 27 (Surface Pro 11 - Stage 1)"
+kernel_args = [
+  "-v",
+  "serial=0",
+  "vc-text=1",
+  "timebase-hz=19200000",
+  "debug=0x14e",
+  "acm_fastsim=1",
+  "smp=1",
+  # Software-pended SPI IPIs (INTIDs 1008..1019) for EL1 under Gunyah if SGIs are masked.
+  "armcpu-spi-ipi=1",
+  "armcpu-self-ipi=1",
+  # Stay within the 16-page 4 KiB bootstrap table pool (<= 6 GiB contiguous window).
+  "window-auto=0",
+  # Avoid contiguous-hint mismatch during native 4 KiB early lockdown.
+  "use_contiguous_hint=0",
+]
+
+[package]
+unixnu = "../UniXNU"
+
+[package.defconfig]
+"macos-27.3-26C5035r" = "sp11_macos_defconfig"
+
+[payload.adt]
+chip_id = "6050"
+unique_chip_id = "required"
+packed_data_ramdisk = true
+# 6 GiB contiguous high-bank window (SP11 verified EfiConventionalMemory: 0x880000000..0x1000000000).
+owned_memory_size = "0x180000000"
+owned_memory_excluded_ranges = 64
+owned_memory_outside_ranges = 64
+loader_inputs = true
+psci_method = "smc"
+
+[payload.runtime]
+target = "macos27"
+build = "26C5035r"
+data_seed_tool = "scripts/make-macos-data-seed.py"
+data_gib = 64
+skip_setup = false
+boot_shims = false
+gpu_addon = false

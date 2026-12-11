@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: MIT
+# Pinned external UniXNU feed sources for the Surface Pro 11 (Denali / X1E80100) port.
+# License boundaries are enforced by unixnu/sp11/patches/manifest.json and
+# unixnu/sp11/scripts/verify_sp11_unixnu.py. Never mix GPL-2.0-only sources into MIT files.
+
+[[source]]
+name = "unixnu"
+kind = "refer"
+git = "https://github.com/UniXNU/UniXNU.git"
+commit = "7b1237932be1c66c85b39ddb702e1473deb1cc3b"
+# License: BSD-2-Clause-Patent. Note: ccmd16/UniXNU@6f346bb4616a5e04e97f7d8fbc5d6a301fb2e7f4
+# adds AAPL,phandle export for ADT interrupt providers (needed by IODTGetICellCounts on Hamoa).
+
+[[source]]
+name = "sm8750"
+kind = "soc"
+git = "https://github.com/IssacL04/UniXNU-sm8750-common.git"
+commit = "feaa135df4763e3c19a155402e6b17b124a12e13"
+# Provides sm8750.config (NATIVE_ARCH_TIMER, NATIVE_PAN, DT_PANIC_REGION).
+# Hamoa 12-core SMP replaces sm8750-smp.patch via patches/xnu/hamoa-series.
+
+[[source]]
+name = "yoga-slim7x-ref"
+kind = "refer"
+git = "https://github.com/ccmd16/UniXNU-yoga-slim7x.git"
+commit = "4ded231bec36f94cf84aaa1f95eeaf047a9baa9a"
+# Reference Hamoa X1E-78-100 board port (hamoa-12-cpu.patch, hamoa-oryon-smp.patch,
+# optional EL2->EL1 DarwinBoot patch). Not a direct dependency; audited for SP11 deltas.
+
+[[source]]
+name = "native-metal-ref"
+kind = "refer"
+git = "https://github.com/UniXNU/NativeMetal.git"
+commit = "e6fc48081f8ccf01c17d11fe4aabb98128549158"
+# License: MIT (Cargo workspace). Stage 3 reference; currently supports A740/A750 only
+# (requires X1-85 chip_id 0x43050c01 + Hamoa GMU/RSC/IFPC bring-up).
+
+[[source]]
+name = "qca-bluetooth-optin"
+kind = "refer"
+git = "https://github.com/UniXNU/QcaBluetooth.git"
+commit = "a47409377c4f150fa8a92e5c6199a1c9bb376e2b"
+# LICENSE BOUNDARY WARNING: core/GENI files are GPL-2.0-only, qbt_transport.c is APSL-2.0.
+# Opt-in Stage 3 reference only; disabled by default and isolated from MIT files.

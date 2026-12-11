@@ -1,0 +1,260 @@
+# SPDX-License-Identifier: MIT
+# UniXNU porting record for Microsoft Surface Pro 11 (Denali, Snapdragon X1E80100).
+# Schema conforms to UniXNU/UniXNU porting.toml schema_version = 1.
+#
+# Status discipline: Every area is "planned" with zero UniXNU hardware evidence because
+# this branch is strictly offline preparation. Live SP11 hardware facts cited in findings[]
+# come from the sibling Snapintosh stock-macOS EL2 bring-up on this unit, NOT from a
+# UniXNU boot. Never promote any area until an authorized, recorded SP11 UniXNU boot runs.
+
+schema_version = 1
+
+[device]
+name = "Microsoft Surface Pro 11 (Denali, OLED)"
+soc = "Qualcomm Snapdragon X1E80100 (Hamoa)"
+os_profile = "macos-27.3-26C5035r"
+summary = "Experimental native EL1 4 KiB XNU (xnu-12377) + DarwinBoot port scaffolded offline from verified SP11 hardware maps and Yoga Slim 7x Hamoa deltas; Hardware status: NOT RUN."
+
+[[area]]
+id = "configuration"
+status = "planned"
+components = ["ArmDTPlatform", "ArmCpu", "RamBlock", "XnuPrelink", "DarwinBoot"]
+paths = [
+  "unixnu/sp11/board.toml",
+  "unixnu/sp11/feeds.toml",
+  "unixnu/sp11/configs/sp11_macos_defconfig",
+  "unixnu/sp11/dts/sp11_denali.dts",
+  "unixnu/sp11/patches/manifest.json",
+  "unixnu/sp11/include/sp11_hw_map.h",
+]
+inputs = ["Local macOS 27 IPSW (never committed)", "Local Xcode macosx/iphoneos SDKs"]
+configuration = ["schema_version = 2 board.toml", "Stage 1 4 KiB native ARM64e defconfig"]
+procedure = ["python3 unixnu/sp11/scripts/verify_sp11_unixnu.py --check-all"]
+findings = [
+  "Host-side schema, dtc compilation, cross-file register consistency, and negative mutant checks exist.",
+  "Requires ccmd16/UniXNU AAPL,phandle ADT patch (6f346bb4) so XNU IODTGetICellCounts resolves intc.",
+]
+completion = ["Board config, DTS, register map, and patch manifest pass offline verifier."]
+limits = ["No UniXNU kernel.macho built or booted on SP11 hardware yet."]
+next_action = ["Assemble local UniXNU checkout + Apple IPSW outside Git and run Stage 0 build."]
+evidence = []
+
+[[area]]
+id = "firmware"
+status = "planned"
+components = ["DarwinBoot"]
+paths = ["unixnu/sp11/board.toml", "unixnu/sp11/patches/manifest.json"]
+inputs = ["Stock Surface UEFI (Secure Boot OFF)", "USB ESP staging volume"]
+configuration = ["Primary Stage 0/1 path: native EL1 entry (CurrentEL == 1, no slbounce)", "Fallback path: EL2 via slbounce + DarwinBoot EL2->EL1 drop if Gunyah blocks PCIe/GPU/PAC"]
+procedure = ["Stage UniXNU.efi + DarwinBoot + kernel.macho + kernel.macho.adt on external USB ESP only."]
+findings = [
+  "Upstream DarwinBoot accepts CurrentEL == 1 natively and rejects KextCount != 0 (all drivers must be static archives).",
+  "UEFI GOP on SP11 was observed as 2880x1920 stride 2880 FMT=1 (BGRA8888), matching DarwinBoot BootVideo.h.",
+  "Whether Gunyah exposes PAC key writes (HCR_EL2.API/APK), PCIe SMMUv3, and GPU SECVID at EL1 is UNKNOWN until Stage 1/2 hardware probe.",
+]
+completion = ["External USB ESP reaches DarwinBoot green marker and enters XNU at EL1."]
+limits = ["Not yet tested on SP11 UEFI."]
+next_action = ["Run read-only Stage 0 EL1 environment check (CurrentEL, MIDR, CNTFRQ, PAC key access, GOP) from USB stick."]
+evidence = []
+
+[[area]]
+id = "cpu"
+status = "planned"
+components = ["ArmCpu"]
+paths = ["unixnu/sp11/dts/sp11_denali.dts", "unixnu/sp11/patches/xnu/hamoa-series", "unixnu/sp11/include/sp11_hw_map.h"]
+inputs = ["hamoa-oryon-smp.patch (xnu-12377)", "hamoa-12-cpu.patch (ArmCpu)"]
+configuration = ["12 Oryon v1 cores across 3 clusters (Aff1=core 0..3, Aff2=cluster 0..2)", "GICD 0x17000000, GICR 0x17080000 stride 0x40000", "Virtual timer PPI 27 at 19.2 MHz scaled 5/4 to 24 MHz", "PSCI v1.0 via SMC", "armcpu-spi-ipi=1 (INTIDs 1008..1019)"]
+procedure = ["Boot Stage 1 single-core then enable smp=1 with armcpu-spi-ipi=1 and armcpu-self-ipi=1."]
+findings = [
+  "Verified live on SP11 (Snapintosh EL2): 12 Oryon v1 cores (MPIDR 0x0..0x300, 0x10000..0x10300, 0x20000..0x20300), GICD 0x17000000, GICR 0x17080000 stride 0x40000.",
+  "Verified live on SP11: CPUCP SCMI v4 perf protocol 0x13, 3 domains PDP0..2, fastchannel LEVEL_GET at 0x17430118/120/128, 13 OPPs (0.806..3.42 GHz).",
+  "At EL1 under Gunyah, physical timer CNTP_CTL_EL0 traps UNDEF on other Qualcomm SoCs; virtual timer PPI 27 is mandatory.",
+]
+completion = ["All 12 cores online via PSCI SMC and passing ArmCpu self-IPI check."]
+limits = ["Hamoa 12-core SMP is unverified on hardware in both Yoga Slim 7x and SP11 UniXNU."]
+next_action = ["Qualify single-core Stage 1 entry first, then validate 12-core PSCI bring-up and IPI delivery."]
+evidence = []
+
+[[area]]
+id = "memory"
+status = "planned"
+components = ["DarwinBoot"]
+paths = ["unixnu/sp11/board.toml", "unixnu/sp11/dts/sp11_denali.dts", "unixnu/sp11/include/sp11_hw_map.h"]
+inputs = ["SP11 UEFI GetMemoryMap()"]
+configuration = ["owned_memory_size = 0x180000000 (6 GiB)", "window-auto=0", "use_contiguous_hint=0", "owned_memory_outside_ranges = 64"]
+procedure = ["Confirm 4 KiB early lockdown passes without arm_vm_init contiguous-hint panic."]
+findings = [
+  "Verified live on SP11 Boot 42: EfiConventionalMemory high bank covers 0x880000000..0x1000000000.",
+  "UniXNU 4 KiB bootstrap table pool is 16 pages (max 6 GiB initial contiguous window).",
+]
+completion = ["Kernel reaches BSD init with 6 GiB primary window; later expand outside ranges."]
+limits = ["Outside-range memory adoption above 6 GiB is unverified on Hamoa."]
+next_action = ["Record SP11 UEFI memory map descriptors at Stage 0 and verify 6 GiB window placement."]
+evidence = []
+
+[[area]]
+id = "storage"
+status = "planned"
+components = ["RamBlock"]
+paths = ["unixnu/sp11/dts/sp11_denali.dts", "unixnu/sp11/include/sp11_hw_map.h"]
+inputs = ["Stage 1: external USB-C mass storage or ramdisk", "Stage 2: Samsung NVMe on PCIe6a (144d:a80b, GPT Entry #5)"]
+configuration = ["Stage 1: RamBlock / external USB BOT only (zero internal NVMe writes)", "Stage 2: PCIe6a ECAM 0x70000000 seg 6, RP 17cb:0111, EP 144d:a80b, SMMUv3 0x15400000 StreamID base 0x60000"]
+procedure = ["Stage 1 boots read-only from external media; Stage 2 validates read-only NVMe identify + GPT partition fence before any RW APFS mount."]
+findings = [
+  "Observed on SP11: Samsung NVMe 144d:a80b on PCIe6a seg 6 (ECAM 0x70000000), existing macOS 27 APFS on GPT Entry #5.",
+  "Upstream UniXNU has no PCIe/NVMe driver; Stage 2 requires an EL1 Hamoa PCIe6a + NVMe static archive with strict GPT-window bounds protecting Windows/EFI partitions.",
+  "Gunyah owns PCIe SMMUv3 (0x15400000) and ITS (0x17040000) at EL1; DMA and non-ITS MSI must be qualified at Gate G2.1.",
+]
+completion = ["Stage 1 reaches launchd from external media; Stage 2 mounts APFS safely within GPT Entry #5 or dedicated test partition."]
+limits = ["No internal NVMe driver implemented yet for UniXNU."]
+next_action = ["Qualify external USB BOT / RamBlock root in Stage 1 before touching PCIe6a."]
+evidence = []
+
+[[area]]
+id = "display"
+status = "planned"
+components = ["DarwinBoot"]
+paths = ["unixnu/sp11/dts/sp11_denali.dts", "unixnu/sp11/include/sp11_hw_map.h"]
+inputs = ["UEFI GOP framebuffer (2880x1920 BGRA8888)", "ATNA30DW01-1 OLED on mdss_dp3"]
+configuration = ["Stage 1: GOP vc-text=1 console", "Stage 3: DPU 9.2 INTF_5 (0x0ae3a000), CTL_0 (0x0ae16000, MERGE_3D_ACTIVE=1), DP3 (0x0aea0000), DP3_AUX (0x0aea0200)"]
+procedure = ["Verify GOP console at Stage 1; in Stage 3 port 60<->120 Hz seamless timing toggle + DPCD PWM backlight."]
+findings = [
+  "Verified live on SP11: ATNA30DW01-1 2880x1920 OLED on mdss_dp3, 4-lane HBR3 at 712.091 MHz pixel clock, DATABUS_WIDEN=1.",
+  "Verified live on SP11: seamless 60 Hz (Vtotal=3904) <-> 120 Hz (Vtotal=1952, Vstart=24) via 5 timing regs + CTL_0 INTF_5 flush (CTL_INTF_FLUSH=0x20, CTL_FLUSH=0x80000000) with zero link retrain.",
+  "Verified live on SP11: DPCD 12-bit PWM backlight at 0x721..0x723 over DP3_AUX (0x0aea0200).",
+]
+completion = ["Readable Stage 1 GOP kernel log; Stage 3 beam-synced 60/120 Hz scanout and backlight."]
+limits = ["GopFramebuffer / NativeLegacyDisplay integration not yet wired for SP11."]
+next_action = ["Confirm vc-text=1 output on 2880x1920 GOP in Stage 1."]
+evidence = []
+
+[[area]]
+id = "input"
+status = "planned"
+components = []
+paths = ["unixnu/sp11/dts/sp11_denali.dts", "unixnu/sp11/include/sp11_hw_map.h"]
+inputs = ["Existing MIT SnapSAMHID + compat/sam-frame.{c,h} from Snapintosh x-elite branch"]
+configuration = ["GENI UART2 at 0x00B88000 (QUP0 SE2, SPI 584, 64 MHz / 4 Mbaud, GPIOs 8..11 + wake 91)", "Static kernel archive matching /arm-io/sam-uart-hid"]
+procedure = ["Port SnapSAMHID from external AuxKC kext to static UniXNU kernel archive in Stage 2."]
+findings = [
+  "Verified live on SP11: Type Cover keyboard (iid=1), precision touchpad (iid=3), and battery (TC=0x02) work over SAM SSH at 4 Mbaud on GENI UART2.",
+  "Major delta vs Yoga Slim 7x (which uses I2C-HID): SP11 requires SAM UART2 SSH framing.",
+]
+completion = ["Keyboard, PTP touchpad, and battery reporting functional in Stage 2."]
+limits = ["Not yet built as a UniXNU static archive; UART2 EL1 accessibility under Gunyah unverified."]
+next_action = ["Verify GENI SE2 MMIO access at EL1 and package SnapSAMHID + sam-frame as a static archive."]
+evidence = []
+
+[[area]]
+id = "gpu"
+status = "planned"
+components = []
+paths = ["unixnu/sp11/dts/sp11_denali.dts", "unixnu/sp11/include/sp11_hw_map.h", "unixnu/sp11/patches/manifest.json"]
+inputs = ["Local linux-firmware gen70500_sqe.fw + gen70500_gmu.bin (never committed)"]
+configuration = ["Adreno X1-85 chip_id=0x43050c01 (gen70500), GPU 0x03d00000, GMU 0x03d6a000, RSCC 0x03d50000, CX_MISC 0x03d9e000, SMMU 0x03da0000, SPI 300", "Safe OPP 4 (687 MHz) initial ceiling", "A7xx fixes: has_fs_tex_prefetch=false, BUFFERS_IN_SYSMEM=3, shared RB_VIEWPORT_ZCLAMP"]
+procedure = ["Stage 3: choose Path 3A (extend NativeMetal + Adreno740 for 0x43050c01) or Path 3B (EL1 static archive for Snapintosh AdrenoX2 + air2ir3)."]
+findings = [
+  "Verified live on SP11: Adreno X1-85 OPP 4 (687 MHz) runs rock-solid at 44..49 C.",
+  "Upstream NativeMetal (e6fc4808) and Adreno740 only support A740 (0x43050a01) and A750 (0x43051401), not X1-85 (0x43050c01).",
+  "Hardware safety rule: never submit a single CP_MEMCPY larger than 1 MiB.",
+]
+completion = ["Accelerated WindowServer rendering with zero GPU hang/overheat."]
+limits = ["Deferred to Stage 3; zap-less SECVID vs EL1 SMC PAS 13 behavior under Gunyah is UNKNOWN."]
+next_action = ["Decide Path 3A vs Path 3B after Stage 2 reaches macOS userspace."]
+evidence = []
+
+[[area]]
+id = "network"
+status = "planned"
+components = []
+paths = ["unixnu/sp11/dts/sp11_denali.dts", "unixnu/sp11/include/sp11_hw_map.h"]
+inputs = ["Local linux-firmware ath12k/WCN7850/hw2.0 + board file (never committed)"]
+configuration = ["WCN7850 PCIe4 (17cb:1107), ECAM RP 0x7C000000, BAR0 0x7C400000, GCC_PCIE_4_GDSC 0x0016B004, PARF_LTSSM 0x01C081B0", "GPIOs: VREG_WCN_3P3=214, WLAN_EN=117, PERST_N=146, CLKREQ_N=147, WAKE_N=148"]
+procedure = ["Stage 3: evaluate porting Snapintosh drivers/snap-qcc2072 (verified on SP11) vs UniXNU Ath12kWifi."]
+findings = [
+  "Verified live on SP11: WCN7850 Wi-Fi 7 auto-joins and runs sustained traffic under Snapintosh.",
+  "Depends on Stage 2 PCIe/SMMUv3/MSI qualification under Gunyah (or EL2 fallback).",
+]
+completion = ["Native macOS Wi-Fi 7 association and sustained TCP/IP traffic."]
+limits = ["Deferred to Stage 3."]
+next_action = ["Qualify PCIe4 ECAM/BAR0/DMA visibility at EL1 alongside PCIe6a in Stage 2."]
+evidence = []
+
+[[area]]
+id = "bluetooth"
+status = "planned"
+components = []
+paths = ["unixnu/sp11/dts/sp11_denali.dts", "unixnu/sp11/include/sp11_hw_map.h", "unixnu/sp11/patches/manifest.json"]
+inputs = ["Local qca/hmtbtfw20.tlv + qca/hmtnv20.bin (never committed)"]
+configuration = ["WCN7850 BT 5.4 (SoC ID 0x40170200 v2.0, Board ID 0x0000) on GENI UART14 (0x00A98000, QUP1 SE6, SPI 806 / INTID 838)", "GCC+0x52008 vote 0x103C0000 (bit 28), cmd_rcgr 0x18770, halt_reg 0x18764", "GPIOs 56..59 func 1 qup1_se6; BT_EN=116, WLAN_EN=117, WCN_SW_EN=214 HIGH from UEFI", "115200 -> 0xFC48 0x11 -> 3.2 Mbaud (51.2 MHz / 16) or 3.0 Mbaud (48 MHz / 16) fallback", "H4 /dev/cu.BLTH + boot-arg bt-transport-override=1 (stock bluetoothd) / bluetooth=1 (QcaBluetooth)"]
+procedure = ["Stage 3: keep UniXNU/QcaBluetooth (GPL-2.0-only core + APSL-2.0 transport) strictly opt-in and license-isolated, or write an MIT H4 tty driver from verified facts."]
+findings = [
+  "Verified live on SP11 and mainline Linux: UART14 constants match Lenovo Yoga Slim 7x identically.",
+  "Risk noted: mainline Linux gcc-x1e80100 S6 table has 48 MHz (3.0 Mbaud @ 16x) but no 51.2 MHz entry; SP11 live firmware verified 51.2 MHz / 16 = 3.2 Mbaud, so both rates are modeled.",
+  "bt-transport-override=1 was not found in upstream QcaBluetooth; it is a stock macOS bluetoothd override for /dev/cu.BLTH.",
+]
+completion = ["Firmware download succeeds and macOS bluetoothd pairs/streams over /dev/cu.BLTH."]
+limits = ["Deferred to Stage 3; GPL-2.0-only isolation required if linking QcaBluetooth."]
+next_action = ["Verify UART14 MMIO + SPI 806 delivery at EL1 after Stage 2 completes."]
+evidence = []
+
+[[area]]
+id = "audio"
+status = "planned"
+components = []
+paths = []
+inputs = []
+configuration = ["Out of scope for Stages 0..3; 24 MHz scaled timebase preserves CoreAudio clock invariants."]
+procedure = ["Deferred beyond Stage 3."]
+findings = ["UniXNU documents that CoreAudio requires the 24 MHz scaled timebase (timebase-hz=19200000)."]
+completion = ["Deferred."]
+limits = ["Not scheduled."]
+next_action = ["Revisit after Stage 3 desktop, display, input, GPU, and wireless are stable."]
+evidence = []
+
+[[area]]
+id = "power"
+status = "planned"
+components = []
+paths = ["unixnu/sp11/dts/sp11_denali.dts", "unixnu/sp11/include/sp11_hw_map.h"]
+inputs = ["Hamoa TSENS0..3 read-only sensors", "CPUCP SCMI v4 perf fastchannels", "SAM battery TC=0x02"]
+configuration = ["Read-only TSENS0..3: SROT 0x0c222000, TM 0x0c271000, stride 0x1000, 4x16 sensors", "CPUCP SCMI LEVEL_GET 0x17430118/120/128 (PDP0..2, 13 OPPs 0.806..3.42 GHz)"]
+procedure = ["Enforce AC power or >= 50% battery before any hardware test; read TSENS0..3 read-only without mutating thresholds or resets."]
+findings = [
+  "Verified live on SP11: CPUCP SCMI v4 perf protocol 0x13 with 3 domains and 13 OPPs (0.806..3.42 GHz).",
+  "Gunyah software watchdog servicing at EL1 is UNKNOWN until Stage 1 hardware probe.",
+]
+completion = ["Read-only thermal monitoring active; battery telemetry reported via SAM in Stage 2."]
+limits = ["DVFS writes remain disabled until read-only thermal guard is qualified."]
+next_action = ["Verify read-only TSENS0..3 access and Gunyah watchdog behavior at EL1 in Stage 1."]
+evidence = []
+
+[[area]]
+id = "packaging"
+status = "planned"
+components = ["DarwinBoot", "XnuPrelink"]
+paths = ["unixnu/sp11/board.toml", "unixnu/sp11/scripts/verify_sp11_unixnu.py"]
+inputs = ["External USB-C FAT32 ESP only (never modify internal Windows/macOS ESP in Stage 0/1)"]
+configuration = ["Payload volume SP11XNU (200 MiB)", "Signed/owner-root policies generated locally"]
+procedure = ["Validate offline with verify_sp11_unixnu.py --check-all and --check-host-prereqs before any USB staging."]
+findings = ["All Apple/Qualcomm inputs stay outside Git in ignored directories."]
+completion = ["Reproducible external USB ESP bundle verified by checksum readback."]
+limits = ["Requires local macOS IPSW and UniXNU checkout to assemble bootable media."]
+next_action = ["Run verify_sp11_unixnu.py --check-host-prereqs to check local toolchain readiness."]
+evidence = []
+
+[[area]]
+id = "diagnostics"
+status = "planned"
+components = []
+paths = ["unixnu/sp11/scripts/verify_sp11_unixnu.py", "tools/test-sp11-unixnu-port.py", "tools/test-sp11-unixnu-hwmap.c"]
+inputs = ["GOP vc-text=1 console", "Persistent USB ESP log file", "Optional USB-C DWC3 CDC console (usb_1_ss0/ss1)"]
+configuration = ["debug=0x14e", "vc-text=1", "serial=0"]
+procedure = ["Run host test suites on every change before requesting supervised SP11 hardware time."]
+findings = [
+  "SP11 lacks Yoga Slim 7x uart21 debug UART; GOP console + persistent ESP boot log are the primary Stage 0/1 diagnostics.",
+]
+completion = ["Automated offline verification and negative mutant suites pass on host."]
+limits = ["On-device log capture awaits first supervised Stage 0/1 boot."]
+next_action = ["Execute Stage 0 USB stick boot and capture GOP photo + persistent ESP log."]
+evidence = []
