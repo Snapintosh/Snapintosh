@@ -17,12 +17,21 @@ struct native_writer_site {
     uint32_t page;
 };
 static const struct native_writer_site native_writer_sites[NATIVE_WRITER_SITE_COUNT]={
+#if defined(SNAP_T6041) && SNAP_T6041
+    {UINT64_C(0xfffffe000bc66ae8),0xd5184033,0},
+    {UINT64_C(0xfffffe000bc66b08),0xd5184032,0},
+    {UINT64_C(0xfffffe000bc679f4),0xd5184002,1},
+    {UINT64_C(0xfffffe000bc67bfc),0xd5184002,1},
+    {UINT64_C(0xfffffe000bc67c58),0xd518402c,1},
+    {UINT64_C(0xfffffe000bc67e70),0xd5184002,1},
+#else
     {UINT64_C(0xfffffe000b86eae8),0xd5184033,0},
     {UINT64_C(0xfffffe000b86eb08),0xd5184032,0},
     {UINT64_C(0xfffffe000b86f9f4),0xd5184002,1},
     {UINT64_C(0xfffffe000b86fc14),0xd5184002,1},
     {UINT64_C(0xfffffe000b86fc70),0xd518402c,1},
     {UINT64_C(0xfffffe000b86fe88),0xd5184002,1},
+#endif
 };
 
 struct native_writer_mapping {
@@ -36,7 +45,11 @@ enum native_writer_regime {
 
 static inline uint64_t native_writer_page_va(unsigned page)
 {
+#if defined(SNAP_T6041) && SNAP_T6041
+    return (UINT64_C(0xfffffe000bc66000)+(uint64_t)page*4096)&NATIVE_WRITER_VA_MASK;
+#else
     return (UINT64_C(0xfffffe000b86e000)+(uint64_t)page*4096)&NATIVE_WRITER_VA_MASK;
+#endif
 }
 
 static inline int native_writer_mapping_valid(const struct native_writer_mapping *m)

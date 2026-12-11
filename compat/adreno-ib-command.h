@@ -49,6 +49,8 @@
 #define ADRENO_IB_TARGET_WORDS (ADRENO_IB_MAX_PACKAGE / 4u / 64u)   /* one bit per package dword */
 #define ADRENO_IB_REG_LIMIT 0x10000u                                /* dword offsets the allowlist covers */
 #define ADRENO_IB_ADDRESS_ROWS 32u
+/* Hardware safety cap (AGENTS.md rule 5): a single 4 MiB CP_MEMCPY hung the GPU; cap at 1 MiB. */
+#define ADRENO_IB_MEMCPY_MAX_BYTES (1UL << 20)
 
 struct adreno_ib_tables {
     uint64_t allowed[ADRENO_IB_REG_LIMIT / 64];   /* KNOWN - PROTECTED */

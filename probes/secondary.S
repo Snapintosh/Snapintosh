@@ -22,6 +22,14 @@ secondary_entry:
     msr vbar_el2, x1
     mov x1, #0x80000000
     msr hcr_el2, x1
+#if SNAP_PLATFORM_SP11
+    /* SP11 PSCI secondaries may arrive with HCR_EL2.E2H=1 or non-zero CNTVOFF_EL2;
+     * synchronize the non-VHE layout before writing TCR/MAIR/TTBR0/TLBI and clear
+     * CNTVOFF_EL2 / CPTR_EL2 to match the boot CPU. */
+    isb
+    msr cntvoff_el2, xzr
+    msr cptr_el2, xzr
+#endif
     ldp x1, x2, [x19]
     ldp x3, x4, [x19, #16]
     msr mair_el2, x4

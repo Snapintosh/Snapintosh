@@ -36,6 +36,23 @@ static int check_textures(struct adreno_ib_work *w, int32_t i, uint64_t count, u
     for (uint64_t k = 0; k < count; k++) {
         const uint32_t base = (uint32_t)(r->offset + 64 * k);
         for (uint32_t d = 0; d < 16; d++) {
+#if SNAP_ADRENO_A7XX
+            if (d == A7XX_DESC_A6XX_TEX_MEMOBJ_4 || d == A7XX_DESC_A6XX_TEX_MEMOBJ_7 || d == A7XX_DESC_A6XX_TEX_MEMOBJ_9) {
+                const uint32_t lo_mask = d == A7XX_DESC_A6XX_TEX_MEMOBJ_4 ? 0xffffffffu :
+                                         d == A7XX_DESC_A6XX_TEX_MEMOBJ_7 ? A7XX_DESC_A6XX_TEX_MEMOBJ_7__FLAG_LO__MASK :
+                                                                            A7XX_DESC_A6XX_TEX_MEMOBJ_9__BASE_V_LO__MASK;
+                const uint32_t hi_mask = d == A7XX_DESC_A6XX_TEX_MEMOBJ_4 ? A7XX_DESC_A6XX_TEX_MEMOBJ_5__BASE_HI__MASK :
+                                         d == A7XX_DESC_A6XX_TEX_MEMOBJ_7 ? A7XX_DESC_A6XX_TEX_MEMOBJ_8__FLAG_HI__MASK :
+                                                                            A7XX_DESC_A6XX_TEX_MEMOBJ_10__BASE_V_HI__MASK;
+                const struct field f = {lo_mask, ~lo_mask, hi_mask, ADRENO_IB_HI_BITS_DESC,
+                                        ADRENO_IB_ALIGN_LOG2_TEXTURE, READ_KINDS, 0};
+                int32_t j;
+                int e = match_field(w, base + 4 * d, base + 4 * d + 4, &f, &j);
+                if (e) return e;
+                d++;   /* the high half belongs to the pair */
+                continue;
+            }
+#else
             if (d == A8XX_DESC_A8XX_TEX_MEMOBJ_0 || d == A8XX_DESC_A8XX_TEX_MEMOBJ_4 || d == A8XX_DESC_A8XX_TEX_MEMOBJ_8) {
                 const struct field f = {
                     d == A8XX_DESC_A8XX_TEX_MEMOBJ_0 ? 0xffffffffu : A8XX_DESC_A8XX_TEX_MEMOBJ_4__FLAG_LO__MASK,
@@ -48,6 +65,7 @@ static int check_textures(struct adreno_ib_work *w, int32_t i, uint64_t count, u
                 d++;   /* the high half belongs to the pair */
                 continue;
             }
+#endif
             if (target(w, base + 4 * d)) return fail(w, ADRENO_IB_E_RELOC, base + 4 * d);
         }
     }
@@ -88,6 +106,49 @@ static int check_storage_images(struct adreno_ib_work *w, int32_t i, uint64_t co
                 if (target(w, base + 4 * n)) return fail(w, ADRENO_IB_E_RELOC, base + 4 * n);
             continue;
         }
+#if SNAP_ADRENO_A7XX
+        const struct field image = {A7XX_DESC_A6XX_TEX_MEMOBJ_4__BASE_LO__MASK, 0,
+            A7XX_DESC_A6XX_TEX_MEMOBJ_5__BASE_HI__MASK, ADRENO_IB_HI_BITS_DESC,
+            ADRENO_IB_ALIGN_LOG2_TEXTURE, KIND(ADRENO_IB_RELOC_RESOURCE), 1};
+        int32_t image_reloc;
+        int e = match_field(w, base + 16, base + 20, &image, &image_reloc);
+        if (e) return e;
+        if (image_reloc < 0) return fail(w, ADRENO_IB_E_ADDRESS, base + 16);
+        for (unsigned n = 0; n < 16; n++)
+            if (n != 4 && n != 5 && target(w, base + 4 * n)) return fail(w, ADRENO_IB_E_RELOC, base + 4 * n);
+#define DESC_GET(n, field) ((d[n] & A7XX_DESC_A6XX_TEX_MEMOBJ_##n##__##field##__MASK) >> \
+                           A7XX_DESC_A6XX_TEX_MEMOBJ_##n##__##field##__SHIFT)
+        const uint32_t width = DESC_GET(1, WIDTH), height = DESC_GET(1, HEIGHT);
+        const uint64_t pitch = DESC_GET(2, PITCH);
+        const uint32_t pitchalign = DESC_GET(2, PITCHALIGN);
+        const uint64_t bytes = pitch * height;
+        static const struct { uint32_t fmt, swap, cpp; } formats[] = {
+            {A7XX_E_FMT6_32_32_32_32_FLOAT, A7XX_E_WZYX, 16}, {A7XX_E_FMT6_16_16_16_16_FLOAT, A7XX_E_WZYX, 8},
+            {A7XX_E_FMT6_8_8_8_8_UNORM, A7XX_E_WZYX, 4}, {A7XX_E_FMT6_8_8_8_8_UNORM, A7XX_E_WXYZ, 4}};
+        const uint32_t identity = A7XX_DESC_A6XX_TEX_MEMOBJ_0__SWIZ_X(A7XX_E_A6XX_TEX_X) |
+            A7XX_DESC_A6XX_TEX_MEMOBJ_0__SWIZ_Y(A7XX_E_A6XX_TEX_Y) |
+            A7XX_DESC_A6XX_TEX_MEMOBJ_0__SWIZ_Z(A7XX_E_A6XX_TEX_Z) |
+            A7XX_DESC_A6XX_TEX_MEMOBJ_0__SWIZ_W(A7XX_E_A6XX_TEX_W);
+        uint32_t cpp = 0;
+        for (unsigned f = 0; f < sizeof formats / sizeof formats[0]; f++)
+            if (d[0] == (A7XX_DESC_A6XX_TEX_MEMOBJ_0__FMT(formats[f].fmt) |
+                         A7XX_DESC_A6XX_TEX_MEMOBJ_0__SWAP(formats[f].swap) | identity))
+                cpp = formats[f].cpp;
+        if (!cpp || !width || width > 16384 || !height || height > 16384 ||
+            (d[1] & ~(A7XX_DESC_A6XX_TEX_MEMOBJ_1__WIDTH__MASK | A7XX_DESC_A6XX_TEX_MEMOBJ_1__HEIGHT__MASK)) ||
+            (d[2] & ~(A7XX_DESC_A6XX_TEX_MEMOBJ_2__PITCHALIGN__MASK | A7XX_DESC_A6XX_TEX_MEMOBJ_2__PITCH__MASK |
+                      A7XX_DESC_A6XX_TEX_MEMOBJ_2__TYPE__MASK)) ||
+            DESC_GET(2, TYPE) != A7XX_E_A6XX_TEX_2D || !pitch || pitch % 64 ||
+            pitch < (uint64_t)width * cpp || pitchalign > 2 || pitch % (64u << pitchalign) ||
+            d[3] != A7XX_DESC_A6XX_TEX_MEMOBJ_3__ARRAY_PITCH((bytes + 4095) & ~4095ull) ||
+            (d[4] & ~A7XX_DESC_A6XX_TEX_MEMOBJ_4__BASE_LO__MASK) ||
+            (d[5] & ~A7XX_DESC_A6XX_TEX_MEMOBJ_5__BASE_HI__MASK) != A7XX_DESC_A6XX_TEX_MEMOBJ_5__DEPTH(1))
+            return fail(w, ADRENO_IB_E_PACKET, base);
+        for (unsigned n = 6; n < 16; n++)
+            if (d[n]) return fail(w, ADRENO_IB_E_PACKET, base + 4 * n);
+        if (bytes > w->relocs[image_reloc].length) return fail(w, ADRENO_IB_E_BOUNDS, base);
+#undef DESC_GET
+#else
         const struct field image = {A8XX_DESC_A8XX_TEX_MEMOBJ_0__BASE_LO__MASK, 0,
             A8XX_DESC_A8XX_TEX_MEMOBJ_1__BASE_HI__MASK, ADRENO_IB_HI_BITS_DESC,
             ADRENO_IB_ALIGN_LOG2_TEXTURE, KIND(ADRENO_IB_RELOC_RESOURCE), 1};
@@ -128,6 +189,7 @@ static int check_storage_images(struct adreno_ib_work *w, int32_t i, uint64_t co
             if (d[n]) return fail(w, ADRENO_IB_E_PACKET, base + 4 * n);
         if (bytes > w->relocs[image_reloc].length) return fail(w, ADRENO_IB_E_BOUNDS, base);
 #undef DESC_GET
+#endif
     }
     return 0;
 }
@@ -135,13 +197,13 @@ static int check_storage_images(struct adreno_ib_work *w, int32_t i, uint64_t co
 static void compute_register(struct adreno_ib_work *w, uint32_t reg, uint32_t value)
 {
     unsigned index;
-    if (reg >= A8XX_REG_SP_CS_NDRANGE_0 && reg <= A8XX_REG_SP_CS_NDRANGE_6) {
-        index = reg - A8XX_REG_SP_CS_NDRANGE_0;
+    if (reg >= IB_REG(SP_CS_NDRANGE_0) && reg <= IB_REG(SP_CS_NDRANGE_6)) {
+        index = reg - IB_REG(SP_CS_NDRANGE_0);
         w->cs_ndrange[index] = value; w->cs_seen |= 1u << index;
-    } else if (reg == A8XX_REG_SP_CS_NDRANGE_7) {
+    } else if (reg == IB_REG(SP_CS_NDRANGE_7)) {
         w->cs_ndrange[7] = value; w->cs_seen |= 1u << 7;
-    } else if (reg >= A8XX_REG_SP_CS_KERNEL_GROUP_X && reg <= A8XX_REG_SP_CS_KERNEL_GROUP_Z) {
-        index = reg - A8XX_REG_SP_CS_KERNEL_GROUP_X;
+    } else if (reg >= IB_REG(SP_CS_KERNEL_GROUP_X) && reg <= IB_REG(SP_CS_KERNEL_GROUP_Z)) {
+        index = reg - IB_REG(SP_CS_KERNEL_GROUP_X);
         w->cs_groups[index] = value; w->cs_seen |= 1u << (8 + index);
     }
 }
@@ -156,7 +218,7 @@ static int reg_write(struct adreno_ib_work *w, uint32_t reg, uint32_t at, uint32
     compute_register(w, reg, rd32(w->package + at));
     if (!bit_get(t->address, reg)) return 0;
     uint32_t half = 0;
-    const struct a8xx_reg_info *row = address_row(t, reg, &half);
+    const adreno_ib_reg_info_t *row = address_row(t, reg, &half);
     struct field f;
     int textures;
     if (!row || !register_field(row->offset, &f, &textures)) return fail(w, ADRENO_IB_E_REGISTER, at);
@@ -208,22 +270,22 @@ static int load_state(struct adreno_ib_work *w, uint32_t op, uint32_t at, uint32
     const uint8_t *p = w->package;
     if (count < 3) return fail(w, ADRENO_IB_E_PACKET, at - 4);
     const uint32_t w0 = rd32(p + at);
-    const uint32_t type = (w0 & A8XX_PKT_CP_LOAD_STATE6_0__STATE_TYPE__MASK) >> A8XX_PKT_CP_LOAD_STATE6_0__STATE_TYPE__SHIFT;
-    const uint32_t src = (w0 & A8XX_PKT_CP_LOAD_STATE6_0__STATE_SRC__MASK) >> A8XX_PKT_CP_LOAD_STATE6_0__STATE_SRC__SHIFT;
-    const uint32_t block = (w0 & A8XX_PKT_CP_LOAD_STATE6_0__STATE_BLOCK__MASK) >> A8XX_PKT_CP_LOAD_STATE6_0__STATE_BLOCK__SHIFT;
-    const uint32_t units = (w0 & A8XX_PKT_CP_LOAD_STATE6_0__NUM_UNIT__MASK) >> A8XX_PKT_CP_LOAD_STATE6_0__NUM_UNIT__SHIFT;
-    const uint32_t ext_lo = at + 4 * A8XX_PKT_CP_LOAD_STATE6_1, ext_hi = at + 4 * A8XX_PKT_CP_LOAD_STATE6_2;
-    if (type == A8XX_E_ST6_UBO && src == A8XX_E_SS6_DIRECT) {
-        const int shader_block = op == A8XX_E_CP_LOAD_STATE6_GEOM ? block == A8XX_E_SB6_VS_SHADER :
-                                 (block == A8XX_E_SB6_FS_SHADER || block == A8XX_E_SB6_CS_SHADER);
+    const uint32_t type = (w0 & IB_PKT(CP_LOAD_STATE6_0__STATE_TYPE__MASK)) >> IB_PKT(CP_LOAD_STATE6_0__STATE_TYPE__SHIFT);
+    const uint32_t src = (w0 & IB_PKT(CP_LOAD_STATE6_0__STATE_SRC__MASK)) >> IB_PKT(CP_LOAD_STATE6_0__STATE_SRC__SHIFT);
+    const uint32_t block = (w0 & IB_PKT(CP_LOAD_STATE6_0__STATE_BLOCK__MASK)) >> IB_PKT(CP_LOAD_STATE6_0__STATE_BLOCK__SHIFT);
+    const uint32_t units = (w0 & IB_PKT(CP_LOAD_STATE6_0__NUM_UNIT__MASK)) >> IB_PKT(CP_LOAD_STATE6_0__NUM_UNIT__SHIFT);
+    const uint32_t ext_lo = at + 4 * IB_PKT(CP_LOAD_STATE6_1), ext_hi = at + 4 * IB_PKT(CP_LOAD_STATE6_2);
+    if (type == IB_E(ST6_UBO) && src == IB_E(SS6_DIRECT)) {
+        const int shader_block = op == IB_E(CP_LOAD_STATE6_GEOM) ? block == IB_E(SB6_VS_SHADER) :
+                                 (block == IB_E(SB6_FS_SHADER) || block == IB_E(SB6_CS_SHADER));
         if (!shader_block ||
             count != 3 + 2 * units || rd32(p + ext_lo) || rd32(p + ext_hi) || target(w, ext_lo) || target(w, ext_hi))
             return fail(w, ADRENO_IB_E_PACKET, at - 4);
-        if (block == A8XX_E_SB6_CS_SHADER) {
-            uint32_t dst = (w0 & A8XX_PKT_CP_LOAD_STATE6_0__DST_OFF__MASK) >> A8XX_PKT_CP_LOAD_STATE6_0__DST_OFF__SHIFT;
+        if (block == IB_E(SB6_CS_SHADER)) {
+            uint32_t dst = (w0 & IB_PKT(CP_LOAD_STATE6_0__DST_OFF__MASK)) >> IB_PKT(CP_LOAD_STATE6_0__DST_OFF__SHIFT);
             if (!units || units > 2 || dst > 2 - units) return fail(w, ADRENO_IB_E_PACKET, at);
         }
-        const struct field ubo = {0xffffffffu, 0, A8XX_DESC_A6XX_UBO_1__BASE_HI__MASK, ADRENO_IB_HI_BITS_DESC,
+        const struct field ubo = {0xffffffffu, 0, IB_DESC(A6XX_UBO_1__BASE_HI__MASK), ADRENO_IB_HI_BITS_DESC,
                                   ADRENO_IB_ALIGN_LOG2_UBO, KIND(ADRENO_IB_RELOC_RESOURCE) | KIND(ADRENO_IB_RELOC_PACKAGE), 0};
         for (uint32_t k = 0; k < units; k++) {
             const uint32_t lo = at + 12 + 8 * k, hi = lo + 4;
@@ -234,35 +296,52 @@ static int load_state(struct adreno_ib_work *w, uint32_t op, uint32_t at, uint32
                 if (rd32(p + hi)) return fail(w, ADRENO_IB_E_ADDRESS, hi);
                 continue;
             }
-            const uint64_t size = (uint64_t)((rd32(p + hi) & A8XX_DESC_A6XX_UBO_1__SIZE__MASK) >>
-                                             A8XX_DESC_A6XX_UBO_1__SIZE__SHIFT) * 16;
+            const uint64_t size = (uint64_t)((rd32(p + hi) & IB_DESC(A6XX_UBO_1__SIZE__MASK)) >>
+                                             IB_DESC(A6XX_UBO_1__SIZE__SHIFT)) * 16;
             if (size > w->relocs[i].length) return fail(w, ADRENO_IB_E_BOUNDS, lo);
         }
         return 0;
     }
-    const int cs_uav = block == A8XX_E_SB6_CS_SHADER && type == A8XX_E_ST6_UAV;
-    const int texture_load = (block == A8XX_E_SB6_FS_TEX || block == A8XX_E_SB6_CS_TEX) &&
-                             (type == A8XX_E_ST6_SHADER || type == A8XX_E_ST6_CONSTANTS);
-    if (src == A8XX_E_SS6_INDIRECT && op == A8XX_E_CP_LOAD_STATE6_FRAG && (texture_load || cs_uav)) {
+#if SNAP_ADRENO_A7XX
+    /* ABI v7 shader immediates & compute driver params (gen70500 lacks load_shader_consts_via_preamble):
+     * direct ST6_CONSTANTS into VS/FS/CS constant RAM (256 vec4 cap, 4 dwords per vec4). No external
+     * address or relocations allowed. */
+    const int a7_const_block = op == IB_E(CP_LOAD_STATE6_GEOM) ? block == IB_E(SB6_VS_SHADER) :
+                               (block == IB_E(SB6_FS_SHADER) || block == IB_E(SB6_CS_SHADER));
+    if (a7_const_block && type == IB_E(ST6_CONSTANTS) && src == IB_E(SS6_DIRECT)) {
+        const uint32_t dst = (w0 & IB_PKT(CP_LOAD_STATE6_0__DST_OFF__MASK)) >>
+                             IB_PKT(CP_LOAD_STATE6_0__DST_OFF__SHIFT);
+        if (!units || units > 256u || dst > 256u - units || count != 3 + 4 * units ||
+            rd32(p + ext_lo) || rd32(p + ext_hi) || target(w, ext_lo) || target(w, ext_hi))
+            return fail(w, ADRENO_IB_E_PACKET, at - 4);
+        for (uint32_t k = 0; k < 4 * units; k++)
+            if (target(w, at + 12 + 4 * k)) return fail(w, ADRENO_IB_E_RELOC, at + 12 + 4 * k);
+        return 0;
+    }
+#endif
+    const int cs_uav = block == IB_E(SB6_CS_SHADER) && type == IB_E(ST6_UAV);
+    const int texture_load = (block == IB_E(SB6_FS_TEX) || block == IB_E(SB6_CS_TEX)) &&
+                             (type == IB_E(ST6_SHADER) || type == IB_E(ST6_CONSTANTS));
+    if (src == IB_E(SS6_INDIRECT) && op == IB_E(CP_LOAD_STATE6_FRAG) && (texture_load || cs_uav)) {
         if (count != 3) return fail(w, ADRENO_IB_E_PACKET, at - 4);
         /* CS samplers: one unit (ADRENO_IB_CS_SAMPLERS: up to adreno_ib_set_cs_sampler_units' count, bounded by the
          * relocation below). CS T#s: 1..ADRENO_IB_CS_TEXTURE_MAX units (CoreImage's T#1 with a null T#0), each
          * checked by check_textures below. */
-        if (block == A8XX_E_SB6_CS_TEX &&
-            (!units || units > (type == A8XX_E_ST6_CONSTANTS ? ADRENO_IB_CS_TEXTURE_MAX : ADRENO_IB_CS_SAMPLER_UNITS) ||
-             (w0 & A8XX_PKT_CP_LOAD_STATE6_0__DST_OFF__MASK)))
+        if (block == IB_E(SB6_CS_TEX) &&
+            (!units || units > (type == IB_E(ST6_CONSTANTS) ? ADRENO_IB_CS_TEXTURE_MAX : ADRENO_IB_CS_SAMPLER_UNITS) ||
+             (w0 & IB_PKT(CP_LOAD_STATE6_0__DST_OFF__MASK))))
             return fail(w, ADRENO_IB_E_PACKET, at);
-        const struct field ext = {A8XX_PKT_CP_LOAD_STATE6_1__EXT_SRC_ADDR__MASK, 0, 0xffffffffu, ADRENO_IB_HI_BITS_REG64,
+        const struct field ext = {IB_PKT(CP_LOAD_STATE6_1__EXT_SRC_ADDR__MASK), 0, 0xffffffffu, ADRENO_IB_HI_BITS_REG64,
                                   ADRENO_IB_ALIGN_LOG2_LOAD_STATE, KIND(ADRENO_IB_RELOC_PACKAGE), 0};
         int32_t i;
         int e = match_field(w, ext_lo, ext_hi, &ext, &i);
         if (e) return e;
         if (i < 0) return fail(w, ADRENO_IB_E_ADDRESS, ext_lo);   /* an indirect load needs a source */
         if (cs_uav) {
-            if (w0 & A8XX_PKT_CP_LOAD_STATE6_0__DST_OFF__MASK) return fail(w, ADRENO_IB_E_PACKET, at);
+            if (w0 & IB_PKT(CP_LOAD_STATE6_0__DST_OFF__MASK)) return fail(w, ADRENO_IB_E_PACKET, at);
             return check_storage_images(w, i, units, ext_lo);
         }
-        if (type == A8XX_E_ST6_CONSTANTS) return check_textures(w, i, units, ext_lo);
+        if (type == IB_E(ST6_CONSTANTS)) return check_textures(w, i, units, ext_lo);
         if ((uint64_t)units * 16 > w->relocs[i].length) return fail(w, ADRENO_IB_E_BOUNDS, ext_lo);
         return 0;
     }
@@ -274,36 +353,36 @@ static int draw(struct adreno_ib_work *w, uint32_t at, uint32_t count)
     const uint8_t *p = w->package;
     if (!count) return fail(w, ADRENO_IB_E_PACKET, at - 4);
     const uint32_t d0 = rd32(p + at);
-    const uint32_t prim = (d0 & A8XX_PKT_CP_DRAW_INDX_OFFSET_0__PRIM_TYPE__MASK) >> A8XX_PKT_CP_DRAW_INDX_OFFSET_0__PRIM_TYPE__SHIFT;
-    const uint32_t source = (d0 & A8XX_PKT_CP_DRAW_INDX_OFFSET_0__SOURCE_SELECT__MASK) >>
-                            A8XX_PKT_CP_DRAW_INDX_OFFSET_0__SOURCE_SELECT__SHIFT;
-    const uint32_t vis = (d0 & A8XX_PKT_CP_DRAW_INDX_OFFSET_0__VIS_CULL__MASK) >> A8XX_PKT_CP_DRAW_INDX_OFFSET_0__VIS_CULL__SHIFT;
-    const uint32_t size = (d0 & A8XX_PKT_CP_DRAW_INDX_OFFSET_0__INDEX_SIZE__MASK) >> A8XX_PKT_CP_DRAW_INDX_OFFSET_0__INDEX_SIZE__SHIFT;
-    const uint32_t patch = (d0 & A8XX_PKT_CP_DRAW_INDX_OFFSET_0__PATCH_TYPE__MASK) >> A8XX_PKT_CP_DRAW_INDX_OFFSET_0__PATCH_TYPE__SHIFT;
-    const uint32_t known = A8XX_PKT_CP_DRAW_INDX_OFFSET_0__PRIM_TYPE__MASK | A8XX_PKT_CP_DRAW_INDX_OFFSET_0__SOURCE_SELECT__MASK |
-                           A8XX_PKT_CP_DRAW_INDX_OFFSET_0__VIS_CULL__MASK | A8XX_PKT_CP_DRAW_INDX_OFFSET_0__INDEX_SIZE__MASK |
-                           A8XX_PKT_CP_DRAW_INDX_OFFSET_0__PATCH_TYPE__MASK;   /* GS/TESS enables stay clear */
-    const int prim_ok = prim == A8XX_E_DI_PT_TRILIST || prim == A8XX_E_DI_PT_TRISTRIP || prim == A8XX_E_DI_PT_TRIFAN ||
-                        prim == A8XX_E_DI_PT_LINELIST || prim == A8XX_E_DI_PT_LINESTRIP || prim == A8XX_E_DI_PT_POINTLIST;
-    if ((d0 & ~known) || !prim_ok || vis > A8XX_E_USE_VISIBILITY || patch != A8XX_E_TESS_QUADS)
+    const uint32_t prim = (d0 & IB_PKT(CP_DRAW_INDX_OFFSET_0__PRIM_TYPE__MASK)) >> IB_PKT(CP_DRAW_INDX_OFFSET_0__PRIM_TYPE__SHIFT);
+    const uint32_t source = (d0 & IB_PKT(CP_DRAW_INDX_OFFSET_0__SOURCE_SELECT__MASK)) >>
+                            IB_PKT(CP_DRAW_INDX_OFFSET_0__SOURCE_SELECT__SHIFT);
+    const uint32_t vis = (d0 & IB_PKT(CP_DRAW_INDX_OFFSET_0__VIS_CULL__MASK)) >> IB_PKT(CP_DRAW_INDX_OFFSET_0__VIS_CULL__SHIFT);
+    const uint32_t size = (d0 & IB_PKT(CP_DRAW_INDX_OFFSET_0__INDEX_SIZE__MASK)) >> IB_PKT(CP_DRAW_INDX_OFFSET_0__INDEX_SIZE__SHIFT);
+    const uint32_t patch = (d0 & IB_PKT(CP_DRAW_INDX_OFFSET_0__PATCH_TYPE__MASK)) >> IB_PKT(CP_DRAW_INDX_OFFSET_0__PATCH_TYPE__SHIFT);
+    const uint32_t known = IB_PKT(CP_DRAW_INDX_OFFSET_0__PRIM_TYPE__MASK) | IB_PKT(CP_DRAW_INDX_OFFSET_0__SOURCE_SELECT__MASK) |
+                           IB_PKT(CP_DRAW_INDX_OFFSET_0__VIS_CULL__MASK) | IB_PKT(CP_DRAW_INDX_OFFSET_0__INDEX_SIZE__MASK) |
+                           IB_PKT(CP_DRAW_INDX_OFFSET_0__PATCH_TYPE__MASK);   /* GS/TESS enables stay clear */
+    const int prim_ok = prim == IB_E(DI_PT_TRILIST) || prim == IB_E(DI_PT_TRISTRIP) || prim == IB_E(DI_PT_TRIFAN) ||
+                        prim == IB_E(DI_PT_LINELIST) || prim == IB_E(DI_PT_LINESTRIP) || prim == IB_E(DI_PT_POINTLIST);
+    if ((d0 & ~known) || !prim_ok || vis > IB_E(USE_VISIBILITY) || patch != IB_E(TESS_QUADS))
         return fail(w, ADRENO_IB_E_PACKET, at - 4);
     if (count == 3)
-        return source == A8XX_E_DI_SRC_SEL_AUTO_INDEX && size == A8XX_E_INDEX4_SIZE_8_BIT ? 0 :
+        return source == IB_E(DI_SRC_SEL_AUTO_INDEX) && size == IB_E(INDEX4_SIZE_8_BIT) ? 0 :
                fail(w, ADRENO_IB_E_PACKET, at - 4);
-    if (count != 7 || source != A8XX_E_DI_SRC_SEL_DMA ||
-        (size != A8XX_E_INDEX4_SIZE_16_BIT && size != A8XX_E_INDEX4_SIZE_32_BIT))
+    if (count != 7 || source != IB_E(DI_SRC_SEL_DMA) ||
+        (size != IB_E(INDEX4_SIZE_16_BIT) && size != IB_E(INDEX4_SIZE_32_BIT)))
         return fail(w, ADRENO_IB_E_PACKET, at - 4);
     const struct field index = {0xffffffffu, 0, 0xffffffffu, ADRENO_IB_HI_BITS_REG64,
-                                size == A8XX_E_INDEX4_SIZE_16_BIT ? ADRENO_IB_ALIGN_LOG2_INDEX16 : 2,
+                                size == IB_E(INDEX4_SIZE_16_BIT) ? ADRENO_IB_ALIGN_LOG2_INDEX16 : 2,
                                 KIND(ADRENO_IB_RELOC_RESOURCE) | KIND(ADRENO_IB_RELOC_PACKAGE), 0};
-    const uint32_t base = at + 4 * A8XX_PKT_A5XX_CP_DRAW_INDX_OFFSET_INDX_BASE;
+    const uint32_t base = at + 4 * IB_PKT(A5XX_CP_DRAW_INDX_OFFSET_INDX_BASE);
     int32_t i;
     int e = match_field(w, base, base + 4, &index, &i);
     if (e) return e;
     if (i < 0) return fail(w, ADRENO_IB_E_ADDRESS, base);
-    const uint64_t indices = rd32(p + at + 4 * A8XX_PKT_A5XX_CP_DRAW_INDX_OFFSET_6);
-    if (indices * (size == A8XX_E_INDEX4_SIZE_16_BIT ? 2u : 4u) > w->relocs[i].length)
-        return fail(w, ADRENO_IB_E_BOUNDS, at + 4 * A8XX_PKT_A5XX_CP_DRAW_INDX_OFFSET_6);
+    const uint64_t indices = rd32(p + at + 4 * IB_PKT(A5XX_CP_DRAW_INDX_OFFSET_6));
+    if (indices * (size == IB_E(INDEX4_SIZE_16_BIT) ? 2u : 4u) > w->relocs[i].length)
+        return fail(w, ADRENO_IB_E_BOUNDS, at + 4 * IB_PKT(A5XX_CP_DRAW_INDX_OFFSET_6));
     return 0;
 }
 
@@ -313,6 +392,7 @@ static int memory_copy(struct adreno_ib_work *w, uint32_t at, uint32_t count)
     if (count != 5) return fail(w, ADRENO_IB_E_PACKET, at - 4);
     const uint64_t bytes = (uint64_t)rd32(w->package + at) * 4;
     if (!bytes || target(w, at)) return fail(w, ADRENO_IB_E_PACKET, at);
+    if (bytes > ADRENO_IB_MEMCPY_MAX_BYTES) return fail(w, ADRENO_IB_E_BOUNDS, at);
     const struct field source = {0xffffffffu, 0, 0xffffffffu, ADRENO_IB_HI_BITS_REG64, 2,
                                   KIND(ADRENO_IB_RELOC_RESOURCE), 0};
     const struct field destination = {0xffffffffu, 0, 0xffffffffu, ADRENO_IB_HI_BITS_REG64, 2,
@@ -339,9 +419,9 @@ static int memory_copy(struct adreno_ib_work *w, uint32_t at, uint32_t count)
 static int event_allowed(uint32_t event)
 {
     switch (event) {
-    case A8XX_E_CCU_CLEAN_COLOR: case A8XX_E_CCU_CLEAN_DEPTH: case A8XX_E_CCU_INVALIDATE_COLOR:
-    case A8XX_E_CCU_INVALIDATE_DEPTH: case A8XX_E_CACHE_CLEAN: case A8XX_E_CACHE_INVALIDATE7:
-    case A8XX_E_LRZ_CACHE_FLUSH: case A8XX_E_DUMMY_EVENT: case A8XX_E_SUBPASS_FENCE: case A8XX_E_DEBUG_LABEL:
+    case IB_E(CCU_CLEAN_COLOR): case IB_E(CCU_CLEAN_DEPTH): case IB_E(CCU_INVALIDATE_COLOR):
+    case IB_E(CCU_INVALIDATE_DEPTH): case IB_E(CACHE_CLEAN): case IB_E(CACHE_INVALIDATE7):
+    case IB_E(LRZ_CACHE_FLUSH): case IB_E(DUMMY_EVENT): case IB_E(SUBPASS_FENCE): case IB_E(DEBUG_LABEL):
         return 1;
     }
     return 0;
@@ -353,13 +433,13 @@ static int compute_dispatch(struct adreno_ib_work *w, uint32_t at, uint32_t coun
         return fail(w, ADRENO_IB_E_PACKET, at - 4);
     const uint32_t d = w->cs_ndrange[0];
     const uint32_t local[3] = {
-        ((d & A8XX_REG_SP_CS_NDRANGE_0__LOCALSIZEX__MASK) >> A8XX_REG_SP_CS_NDRANGE_0__LOCALSIZEX__SHIFT) + 1,
-        ((d & A8XX_REG_SP_CS_NDRANGE_0__LOCALSIZEY__MASK) >> A8XX_REG_SP_CS_NDRANGE_0__LOCALSIZEY__SHIFT) + 1,
-        ((d & A8XX_REG_SP_CS_NDRANGE_0__LOCALSIZEZ__MASK) >> A8XX_REG_SP_CS_NDRANGE_0__LOCALSIZEZ__SHIFT) + 1};
-    const uint32_t dim = (d & A8XX_REG_SP_CS_NDRANGE_0__KERNELDIM__MASK) >> A8XX_REG_SP_CS_NDRANGE_0__KERNELDIM__SHIFT;
-    const uint32_t last = A8XX_REG_SP_CS_NDRANGE_7__LOCALSIZEX(local[0] - 1) |
-                         A8XX_REG_SP_CS_NDRANGE_7__LOCALSIZEY(local[1] - 1) |
-                         A8XX_REG_SP_CS_NDRANGE_7__LOCALSIZEZ(local[2] - 1);
+        ((d & IB_REG(SP_CS_NDRANGE_0__LOCALSIZEX__MASK)) >> IB_REG(SP_CS_NDRANGE_0__LOCALSIZEX__SHIFT)) + 1,
+        ((d & IB_REG(SP_CS_NDRANGE_0__LOCALSIZEY__MASK)) >> IB_REG(SP_CS_NDRANGE_0__LOCALSIZEY__SHIFT)) + 1,
+        ((d & IB_REG(SP_CS_NDRANGE_0__LOCALSIZEZ__MASK)) >> IB_REG(SP_CS_NDRANGE_0__LOCALSIZEZ__SHIFT)) + 1};
+    const uint32_t dim = (d & IB_REG(SP_CS_NDRANGE_0__KERNELDIM__MASK)) >> IB_REG(SP_CS_NDRANGE_0__KERNELDIM__SHIFT);
+    const uint32_t last = IB_REG(SP_CS_NDRANGE_7__LOCALSIZEX)(local[0] - 1) |
+                         IB_REG(SP_CS_NDRANGE_7__LOCALSIZEY)(local[1] - 1) |
+                         IB_REG(SP_CS_NDRANGE_7__LOCALSIZEZ)(local[2] - 1);
     if (!dim || dim > 3 || (uint64_t)local[0] * local[1] * local[2] > 1024 || w->cs_ndrange[7] != last)
         return fail(w, ADRENO_IB_E_PACKET, at - 4);
     for (unsigned axis = 0; axis < 3; axis++) {
@@ -380,38 +460,44 @@ static int packet7(struct adreno_ib_work *w, uint32_t op, uint32_t at, uint32_t 
     const uint32_t v = count ? rd32(p + at) : 0;
     int ok = 0;
     switch (op) {
-    case A8XX_E_CP_NOP: return 0;   /* skipped by the CP; a relocation inside it is never consumed */
-    case A8XX_E_CP_WAIT_FOR_IDLE: case A8XX_E_CP_CCHE_INVALIDATE:
-    case A8XX_E_CP_WAIT_MEM_WRITES: ok = !count; break;
-    case A8XX_E_CP_SET_MODE: ok = count == 1 && v <= 1; break;
-    case A8XX_E_CP_THREAD_CONTROL:
-        ok = count == 1 && (v & A8XX_PKT_CP_THREAD_CONTROL_0__THREAD__MASK) &&
-             !(v & ~(A8XX_PKT_CP_THREAD_CONTROL_0__THREAD__MASK | A8XX_PKT_CP_THREAD_CONTROL_0__CONCURRENT_BIN_DISABLE__MASK |
-                     A8XX_PKT_CP_THREAD_CONTROL_0__SYNC_THREADS__MASK));
+    case IB_E(CP_NOP): return 0;   /* skipped by the CP; a relocation inside it is never consumed */
+    case IB_E(CP_WAIT_FOR_IDLE): case IB_E(CP_CCHE_INVALIDATE):
+    case IB_E(CP_WAIT_MEM_WRITES): ok = !count; break;
+    case IB_E(CP_SET_MODE): ok = count == 1 && v <= 1; break;
+    case IB_E(CP_THREAD_CONTROL):
+        ok = count == 1 && (v & IB_PKT(CP_THREAD_CONTROL_0__THREAD__MASK)) &&
+             !(v & ~(IB_PKT(CP_THREAD_CONTROL_0__THREAD__MASK) | IB_PKT(CP_THREAD_CONTROL_0__CONCURRENT_BIN_DISABLE__MASK) |
+                     IB_PKT(CP_THREAD_CONTROL_0__SYNC_THREADS__MASK)));
         break;
-    case A8XX_E_CP_SET_MARKER:
+    case IB_E(CP_SET_MARKER):
+#if SNAP_ADRENO_A7XX
+        ok = count == 1 && (v == A7XX_PKT_A6XX_CP_SET_MARKER_0__MODE(A7XX_E_RM6_DIRECT_RENDER) ||
+                            v == A7XX_PKT_A6XX_CP_SET_MARKER_0__MODE(A7XX_E_RM6_BLIT2DSCALE) ||
+                            v == A7XX_PKT_A6XX_CP_SET_MARKER_0__MODE(A7XX_E_RM6_COMPUTE));
+#else
         ok = count == 1 && (v == A8XX_PKT_A8XX_CP_SET_MARKER_0__MODE(A8XX_E_RM6_DIRECT_RENDER) ||
                             v == A8XX_PKT_A8XX_CP_SET_MARKER_0__MODE(A8XX_E_RM6_BLIT2DSCALE) ||
                             v == A8XX_PKT_A8XX_CP_SET_MARKER_0__MODE(A8XX_E_RM6_COMPUTE));
+#endif
         break;
-    case A8XX_E_CP_SKIP_IB2_ENABLE_GLOBAL: case A8XX_E_CP_SKIP_IB2_ENABLE_LOCAL: case A8XX_E_CP_SET_VISIBILITY_OVERRIDE:
+    case IB_E(CP_SKIP_IB2_ENABLE_GLOBAL): case IB_E(CP_SKIP_IB2_ENABLE_LOCAL): case IB_E(CP_SET_VISIBILITY_OVERRIDE):
         ok = count == 1 && v <= 1;
         break;
-    case A8XX_E_CP_EVENT_WRITE7:   /* the event alone: no memory write, no IRQ, no sample counts */
-        ok = count == 1 && !(v & ~A8XX_PKT_CP_EVENT_WRITE7_0__EVENT__MASK) &&
-             event_allowed((v & A8XX_PKT_CP_EVENT_WRITE7_0__EVENT__MASK) >> A8XX_PKT_CP_EVENT_WRITE7_0__EVENT__SHIFT);
+    case IB_E(CP_EVENT_WRITE7):   /* the event alone: no memory write, no IRQ, no sample counts */
+        ok = count == 1 && !(v & ~IB_PKT(CP_EVENT_WRITE7_0__EVENT__MASK)) &&
+             event_allowed((v & IB_PKT(CP_EVENT_WRITE7_0__EVENT__MASK)) >> IB_PKT(CP_EVENT_WRITE7_0__EVENT__SHIFT));
         break;
-    case A8XX_E_CP_SET_DRAW_STATE:   /* only "disable all groups": a group would run an unvalidated IB */
-        ok = count == 3 && v == A8XX_PKT_CP_SET_DRAW_STATE__0__DISABLE_ALL_GROUPS__MASK && !rd32(p + at + 4) &&
+    case IB_E(CP_SET_DRAW_STATE):   /* only "disable all groups": a group would run an unvalidated IB */
+        ok = count == 3 && v == IB_PKT(CP_SET_DRAW_STATE__0__DISABLE_ALL_GROUPS__MASK) && !rd32(p + at + 4) &&
              !rd32(p + at + 8);
         break;
-    case A8XX_E_CP_BLIT: ok = count == 1 && v == A8XX_PKT_CP_BLIT_0__OP(A8XX_E_BLIT_OP_SCALE); break;
-    case A8XX_E_CP_CONTEXT_REG_BUNCH: return bunch(w, at, count, 0);
-    case A8XX_E_CP_NON_CONTEXT_REG_BUNCH: return bunch(w, at, count, 1);
-    case A8XX_E_CP_LOAD_STATE6_GEOM: case A8XX_E_CP_LOAD_STATE6_FRAG: return load_state(w, op, at, count);
-    case A8XX_E_CP_DRAW_INDX_OFFSET: return draw(w, at, count);
-    case A8XX_E_CP_EXEC_CS: return compute_dispatch(w, at, count);
-    case A8XX_E_CP_MEMCPY: return memory_copy(w, at, count);
+    case IB_E(CP_BLIT): ok = count == 1 && v == IB_PKT(CP_BLIT_0__OP)(IB_E(BLIT_OP_SCALE)); break;
+    case IB_E(CP_CONTEXT_REG_BUNCH): return bunch(w, at, count, 0);
+    case IB_E(CP_NON_CONTEXT_REG_BUNCH): return bunch(w, at, count, 1);
+    case IB_E(CP_LOAD_STATE6_GEOM): case IB_E(CP_LOAD_STATE6_FRAG): return load_state(w, op, at, count);
+    case IB_E(CP_DRAW_INDX_OFFSET): return draw(w, at, count);
+    case IB_E(CP_EXEC_CS): return compute_dispatch(w, at, count);
+    case IB_E(CP_MEMCPY): return memory_copy(w, at, count);
     }
     return ok ? 0 : fail(w, ADRENO_IB_E_PACKET, at - 4);
 }
@@ -426,9 +512,9 @@ int adreno_ib_validate(struct adreno_ib_work *w)
     for (uint32_t i = 0; i < w->command.reloc_count; i++) w->used[i] = 0;
     for (uint32_t at = 0; at < n;) {
         const uint32_t h = rd32(p + 4ull * at), payload = at + 1;
-        if ((h & 0xf0000000u) == A8XX_E_CP_TYPE4_PKT) {
-            const uint32_t count = h & A8XX_PKT4_COUNT_MASK, reg = (h >> 8) & A8XX_PKT4_REG_MASK;
-            if (h != a8xx_pkt4_hdr(reg, count) || !count || count > n - payload)
+        if ((h & 0xf0000000u) == IB_E(CP_TYPE4_PKT)) {
+            const uint32_t count = h & IB_PKT4_COUNT_MASK, reg = (h >> 8) & IB_PKT4_REG_MASK;
+            if (h != ib_pkt4_hdr(reg, count) || !count || count > n - payload)
                 return fail(w, ADRENO_IB_E_PACKET, 4ull * at);
             for (uint32_t k = 0; k < count; k++) {
                 int pair;
@@ -440,9 +526,9 @@ int adreno_ib_validate(struct adreno_ib_work *w)
             at = payload + count;
             continue;
         }
-        if ((h & 0xf0000000u) == A8XX_E_CP_TYPE7_PKT) {
-            const uint32_t count = h & A8XX_PKT7_COUNT_MASK, op = (h >> 16) & A8XX_PKT7_OPCODE_MASK;
-            if (h != a8xx_pkt7_hdr(op, count) || count > n - payload) return fail(w, ADRENO_IB_E_PACKET, 4ull * at);
+        if ((h & 0xf0000000u) == IB_E(CP_TYPE7_PKT)) {
+            const uint32_t count = h & IB_PKT7_COUNT_MASK, op = (h >> 16) & IB_PKT7_OPCODE_MASK;
+            if (h != ib_pkt7_hdr(op, count) || count > n - payload) return fail(w, ADRENO_IB_E_PACKET, 4ull * at);
             int e = packet7(w, op, 4 * payload, count);
             if (e) return e;
             at = payload + count;

@@ -94,6 +94,35 @@ DDR = (0x8000_0000, 0x8b_9100_0000)      # table reads stay in DRAM (walk-s2-low
 SHA = lambda b: hashlib.sha256(b).hexdigest()
 
 
+def configure_wcn7850():
+    """Opt-in SP11 WCN7850 (17cb:1107, seg=4) window and input parameterization."""
+    global PCI_ID, PCI_SUBSYSTEM, ECAM_PA, BAR0_PA, BAR2_PA, DMA_PA, DMA_BYTES, CONTROL_PA
+    global RESERVATION, WINDOWS, INPUTS, SOURCES, SMMU
+    PCI_ID, PCI_SUBSYSTEM = 0x110717cb, 0x110717cb
+    ECAM_PA = 0x7c10_0000
+    BAR0_PA = 0x7c40_0000
+    BAR2_PA = 0xb600_4000
+    DMA_PA = 0xb000_0000
+    DMA_BYTES = 0x600_0000
+    CONTROL_PA = 0xb600_0000
+    RESERVATION = (DMA_PA, BAR2_PA + SLOT)
+    SMMU = 0x15400000
+    WINDOWS = (
+        ('bar0', BAR0_PA, BAR0_BYTES, 'rw', S2_DEVICE_RW, 'WCN7850 BAR0 (Device-nGnRE)'),
+        ('dma', DMA_PA, DMA_BYTES, 'rw', S2_NC_RW, 'WCN7850 DMA arena (Normal-NC)'),
+        ('bar2', BAR2_PA, BAR2_BYTES, 'ro', S2_NC_RO, 'WCN7850 BAR2 placeholder (Normal-NC)'),
+        ('ecam', ECAM_PA, ECAM_BYTES, 'ro', S2_DEVICE_RO,
+         'WCN7850 ECAM page (Device-nGnRE; command stores by the monitor)'),
+        ('control', CONTROL_PA, CONTROL_BYTES, 'ro', S2_NC_RO, 'WCN7850 control page (Normal-NC)'),
+    )
+    INPUTS = {
+        'firmware-2.bin': '6766299094c2fbfc748866bb37ac1d13e1840945b943dcf3e3a78999cad4473e',
+        'board.elf': 'd4f92e9f11bc530d7287f346b96ad3f7e56e6ad6c12f2a0977b267a0ee274a6a',
+        'regdb.bin': 'ada3f31b2e57af3e7a9afd3eab7b26a8067a0132cbad3212e02bb3f1f218c459',
+    }
+    SOURCES = {k: str(_REPO / 'build/fw-wcn7850' / k) for k in INPUTS}
+
+
 @dataclass(frozen=True)
 class Spec:
     """One admission: the record's generation and cookie, and the guest range it excludes."""

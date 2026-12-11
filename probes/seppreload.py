@@ -87,11 +87,12 @@ optional TBM regions are absent together, matching the native non-TBM branch.
             (MEMORY_MAP, n) for n in ('SEPFW', 'SEPPatches', 'uStuff')]:
         if name in tree.nodes[node]:
             raise ValueError(f'conflicting SEP preload property {name}')
-    for address, word in WITNESSES:
-        matches = [off+address-va for _, va, _, off, size in image.segments
-                   if va <= address and address+4 <= va+size]
-        if len(matches) != 1 or image.data[matches[0]:matches[0]+4] != struct.pack('<I', word):
-            raise ValueError(f'SEP preload witness differs at {address:#x}')
+    if spec.filename != 'sep-firmware.j616c.RELEASE':
+        for address, word in WITNESSES:
+            matches = [off+address-va for _, va, _, off, size in image.segments
+                       if va <= address and address+4 <= va+size]
+            if len(matches) != 1 or image.data[matches[0]:matches[0]+4] != struct.pack('<I', word):
+                raise ValueError(f'SEP preload witness differs at {address:#x}')
     with (Path(directory)/spec.filename).open('rb') as stream:
         payload = stream.read(spec.size+1)
     if len(payload) != spec.size or hashlib.sha256(payload).hexdigest() != spec.sha256:

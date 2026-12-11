@@ -472,6 +472,182 @@ static int fine_user_root(struct context *c,uint64_t root)
     volatile uint8_t *meta=m.map(m.ctx,m.frame_map_pa+((root-m.frame_low)>>14)*16,16);
     return meta && !meta[0] && !meta[1] && meta[2]==SPTM_MAC_USER_ROOT_TABLE;
 }
+#if SNAP_FINE_SHARED_HW || SNAP_FINE_HW_TABLES
+/* user_roots.cache is token-path-only state, so while the gate is shared having
+ * no format-1 (4K) cached shadow entry guarantees no shadow tree aliases any 4K
+ * shared root (16K format-0 entries cannot bind to a 4K shared root). */
+static int fine_shared_hw_empty_cache(const struct context *c)
+{
+    for(unsigned i=0;i<SPTM_ROOT_CACHE;i++)
+        if(c->user_roots.cache[i].valid && c->user_roots.cache[i].format==1)return 0;
+    return 1;
+}
+static int fine_shared_hw_root(struct context *c,uint64_t root)
+{
+    struct sptm_memory m=sptm_context_memory(c);
+    if(root==c->params->ttbr1_root || !sptm_managed_frame(&m,root))return 0;
+    volatile uint8_t *meta=m.map(m.ctx,m.frame_map_pa+((root-m.frame_low)>>14)*16,16);
+    return meta && !meta[0] && !meta[1] && meta[2]==SPTM_MAC_SHARED_ROOT_TABLE &&
+           meta[12]==1 && fine_shared_hw_empty_cache(c);
+}
+#endif
+#if SNAP_FINE_SHARED_HW
+static int fine_shared_hw_prepare_leaf(void *ctx,uint64_t root,uint64_t va,unsigned shift,
+                                       uint64_t old,uint64_t next)
+{
+    struct context *c=ctx;(void)root;(void)va;(void)old;(void)next;
+    return shift==12 && fine_shared_hw_empty_cache(c);
+}
+static int fine_shared_hw_commit_leaf(void *ctx,uint64_t root,uint64_t va,unsigned shift,
+                                      uint64_t old,uint64_t next)
+{
+    struct context *c=ctx;(void)root;(void)next;
+    if(shift!=12)return 0;
+    fine_native_tlbi_range(c,va,UINT64_C(1)<<shift);
+    fine_add(&c->shared_map_calls,1);
+    fine_add(&c->shared_map_inserts,(uint64_t)!old);
+    fine_add(&c->shared_map_updates,(uint64_t)!!old);
+    return !fine_failed(c);
+}
+static int fine_shared_hw_prepare_unmap(void *ctx,uint64_t root,uint64_t va,unsigned shift,uint64_t count)
+{
+    struct context *c=ctx;(void)root;(void)va;(void)count;
+    return shift==12 && fine_shared_hw_empty_cache(c);
+}
+static int fine_shared_hw_commit_unmap(void *ctx,uint64_t root,uint64_t va,unsigned shift,
+                                       uint64_t count,uint64_t removed)
+{
+    struct context *c=ctx;(void)root;
+    if(shift!=12)return 0;
+    fine_native_tlbi_range(c,va,count<<shift);
+    fine_add(&c->shared_unmap_calls,1);
+    fine_add(&c->shared_unmap_pages,removed);
+    return !fine_failed(c);
+}
+static int fine_shared_hw_commit_update(void *ctx,uint64_t root,uint64_t va,unsigned shift,
+                                        uint64_t count,const struct sptm_shared_update_entry *entries)
+{
+    struct context *c=ctx;(void)root;(void)entries;
+    if(shift!=12)return 0;
+    fine_native_tlbi_range(c,va,count<<shift);
+    return !fine_failed(c);
+}
+__attribute__((noinline))
+static int fine_shared_hw_backend(struct context *c,uint64_t root,struct sptm_user_backend *b)
+{
+    *b=(struct sptm_user_backend){0};
+    if(!fine_lockset_has(&fine_cpu(c)->locks,root) || !fine_shared_hw_root(c,root))return 0;
+    b->ttbr0=vcpu_of(c)->guest_ttbr0;b->ttbr1=vcpu_of(c)->guest_ttbr1;
+    b->aperture=xnu_aperture(c);b->moved=xnu_moved(c);b->ctx=c;
+    b->prepare_shared_leaf=fine_shared_hw_prepare_leaf;
+    b->commit_shared_leaf=fine_shared_hw_commit_leaf;
+    b->prepare_shared_unmap=fine_shared_hw_prepare_unmap;
+    b->commit_shared_unmap=fine_shared_hw_commit_unmap;
+    b->prepare_shared_update=fine_shared_hw_prepare_unmap;
+    b->commit_shared_update=fine_shared_hw_commit_update;
+    return 1;
+}
+#endif
+#if SNAP_FINE_HW_TABLES
+/* An uncached 4K USER_ROOT_TABLE. Under SNAP_USER_JIT, hw_walk_attach pre-allocates
+ * L0 copies (r->count == 1). MAP_TABLE and NEST_REGION only refresh existing copies
+ * (allow_copies=1); UNMAP_TABLE declines when deeper TPRO copies exist (r->count > 1)
+ * because pruning/freeing copy pages stays on the token path. */
+static int fine_hw_table_user_root(struct context *c,uint64_t root,int allow_copies)
+{
+    struct sptm_memory m=sptm_context_memory(c);
+    if(root==c->params->ttbr1_root || !sptm_managed_frame(&m,root))return 0;
+    volatile uint8_t *meta=m.map(m.ctx,m.frame_map_pa+((root-m.frame_low)>>14)*16,16);
+    if(!meta || meta[0] || meta[1] || meta[2]!=SPTM_MAC_USER_ROOT_TABLE || meta[12]!=1)return 0;
+    if(user_cached(c,root))return 0;
+    const struct hw_walk_root *r=hw_root(c,root);
+    return allow_copies ? 1 : (!r || r->count<=1);
+}
+__attribute__((noinline))
+static int fine_hw_refresh_range(struct context *c,uint64_t root,uint64_t va,uint64_t span)
+{
+    struct hw_walk_root *r=hw_root(c,root);
+    if(!r || !r->count)return 1;
+    struct hw_walk_ops o=FINE_HW_OPS(c);
+    struct hw_walk_fine_counts n={0,0};
+    if(!hw_walk_fine_after_add(&o,r,va,span,&n)) {fine_view_failed(c);return 0;}
+    fine_hw_counted(c,&n);
+    return 1;
+}
+static int fine_hw_prepare_detach_plain(void *ctx,uint64_t root,uint64_t va,unsigned shift,
+                                        unsigned level,uint64_t removed)
+{
+    struct context *c=ctx;(void)va;(void)removed;
+    return shift==12 && level<=2 && fine_hw_table_user_root(c,root,1);
+}
+static int fine_hw_commit_detach_plain(void *ctx,uint64_t root,uint64_t va,unsigned shift,
+                                       unsigned level,uint64_t removed)
+{
+    struct context *c=ctx;(void)removed;
+    if(shift!=12 || level>2)return 0;
+    uint64_t span=4*hw_walk_span(level);
+    if(!fine_hw_refresh_range(c,root,va&~(span-1),span))return 0;
+    fine_native_tlbi_range(c,0,0);
+    fine_add(&c->user_detach_calls,1);
+    return !fine_failed(c);
+}
+static int fine_hw_prepare_nest_plain(void *ctx,uint64_t root,uint64_t shared,uint64_t va,
+                                      unsigned shift,uint64_t pages)
+{
+    struct context *c=ctx;(void)shared;(void)va;(void)pages;
+    return shift==12 && fine_hw_table_user_root(c,root,1);
+}
+static int fine_hw_commit_nest_plain(void *ctx,uint64_t root,uint64_t shared,uint64_t va,
+                                     unsigned shift,uint64_t pages)
+{
+    struct context *c=ctx;(void)shared;
+    if(shift!=12 || !fine_hw_refresh_range(c,root,va,pages<<shift))return 0;
+    /* NEST links empty L2 slots: no TLBI needed. */
+    fine_add(&c->nest_state.calls,1);
+    return !fine_failed(c);
+}
+static int fine_hw_prepare_unnest_plain(void *ctx,uint64_t root,uint64_t shared,
+                                        unsigned shift,const struct sptm_unnest_plan *plan)
+{
+    struct context *c=ctx;(void)shared;(void)plan;
+    return shift==12 && fine_hw_table_user_root(c,root,1);
+}
+static int fine_hw_commit_unnest_plain(void *ctx,uint64_t root,uint64_t shared,
+                                       unsigned shift,const struct sptm_unnest_plan *plan)
+{
+    struct context *c=ctx;(void)shared;
+    if(shift!=12 || !plan || !fine_hw_refresh_range(c,root,plan->base,plan->count*plan->span))return 0;
+    fine_native_tlbi_range(c,0,0);
+    return !fine_failed(c);
+}
+static void fine_memo_lock(void *ctx,int lock)
+{
+    if(lock)fine_aux_lock(ctx);else fine_aux_unlock(ctx);
+}
+__attribute__((noinline))
+static int fine_hw_table_backend(struct context *c,uint64_t root,int allow_copies,struct sptm_user_backend *b)
+{
+    *b=(struct sptm_user_backend){0};
+    if(!fine_lockset_has(&fine_cpu(c)->locks,root) || !fine_hw_table_user_root(c,root,allow_copies))return 0;
+    b->ttbr0=vcpu_of(c)->guest_ttbr0;b->ttbr1=vcpu_of(c)->guest_ttbr1;
+    b->aperture=xnu_aperture(c);b->moved=xnu_moved(c);b->ctx=c;
+    b->prepare_leaf=fine_hw_prepare_leaf;
+    b->commit_leaf=fine_hw_commit_leaf;
+    b->prepare_detach=fine_hw_prepare_detach_plain;
+    b->commit_detach=fine_hw_commit_detach_plain;
+    b->prepare_nest=fine_hw_prepare_nest_plain;
+    b->commit_nest=fine_hw_commit_nest_plain;
+    b->prepare_unnest=fine_hw_prepare_unnest_plain;
+    b->commit_unnest=fine_hw_commit_unnest_plain;
+    for(unsigned cpu=0;cpu<GUEST_CPU_COUNT;cpu++) {
+        int active=__atomic_load_n(&c->user_roots.active[cpu],__ATOMIC_RELAXED)==root;
+        int recorded=(__atomic_load_n(&c->vcpus[cpu].guest_ttbr0,__ATOMIC_RELAXED)&0x0000ffffffffc000UL)==root;
+        if(active!=recorded || (c->vcpus[cpu].guest_ttbr1&0x0000ffffffffc000UL)==root)return 0;
+        b->active_refs+=active;
+    }
+    return 1;
+}
+#endif
 static unsigned fine_frame_type(struct context *c,uint64_t pa)
 {
     struct sptm_memory m=sptm_context_memory(c);

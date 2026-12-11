@@ -57,9 +57,10 @@
  * default build that changes. */
 #pragma once
 #include <stdint.h>
+#include "cpu.h"
 
 #define S2_RETRY_RING 16u
-#define S2_RETRY_CPUS 6u
+#define S2_RETRY_CPUS GUEST_CPU_COUNT
 #define S2_RETRY_RATE_MAX 1000u        /* retries per vCPU per second */
 #define S2_RETRY_REPEAT_MAX 3u         /* the same access this many times in a row stops */
 

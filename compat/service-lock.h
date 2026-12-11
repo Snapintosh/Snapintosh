@@ -142,11 +142,19 @@ void guest_service_leave_shared(struct guest_service_lock *lock, unsigned cpu);
  * phase lasts; STOPPED: admission closed or stop set, the arrival withdrawn;
  * BAD_STATE: not announced. guest_service_try refuses (REENTRY) a CPU whose bit
  * is set: its drain would wait for itself. */
-#define SERVICE_GATE_BANK_SHIFT(phase) (8u + 8u * (unsigned)(phase))
-#define SERVICE_GATE_CPU(cpu) (UINT64_C(0x010101) << (cpu))
+#if GUEST_CPU_COUNT <= 8
+#define SERVICE_GATE_BANK_WIDTH 8u
+#define SERVICE_GATE_BANK_MASK  UINT64_C(0xff)
+#define SERVICE_GATE_CPU(cpu)   (UINT64_C(0x010101) << (cpu))
+#else
+#define SERVICE_GATE_BANK_WIDTH 16u
+#define SERVICE_GATE_BANK_MASK  UINT64_C(0xffff)
+#define SERVICE_GATE_CPU(cpu)   (UINT64_C(0x000100010001) << (cpu))
+#endif
+#define SERVICE_GATE_BANK_SHIFT(phase) (SERVICE_GATE_BANK_WIDTH + SERVICE_GATE_BANK_WIDTH * (unsigned)(phase))
 #define SERVICE_GATE_PHASE (UINT64_C(1) << 62)
 #define SERVICE_GATE_WRITER (UINT64_C(1) << 63)
-_Static_assert(GUEST_CPU_COUNT <= 8, "eight CPU bits per gate bank");
+_Static_assert(GUEST_CPU_COUNT <= SERVICE_GATE_BANK_WIDTH, "CPU bits fit one gate bank");
 enum guest_service_result guest_service_wait_shared(struct guest_service_lock *lock, unsigned cpu,
                                                     unsigned *ahead);
 /* For the token holder (it owns the token and has announced itself): 1 once
@@ -154,13 +162,13 @@ enum guest_service_result guest_service_wait_shared(struct guest_service_lock *l
 static inline int guest_service_drained(const struct guest_service_lock *lock)
 {
     uint64_t r = __atomic_load_n(&lock->readers, __ATOMIC_ACQUIRE);
-    return !(r & (UINT64_C(0xff) | UINT64_C(0xff) << SERVICE_GATE_BANK_SHIFT(!(r & SERVICE_GATE_PHASE))));
+    return !(r & (SERVICE_GATE_BANK_MASK | SERVICE_GATE_BANK_MASK << SERVICE_GATE_BANK_SHIFT(!(r & SERVICE_GATE_PHASE))));
 }
 /* One bit per CPU at the gate (inside or announced), whatever its bank. */
 static inline uint64_t guest_service_readers(const struct guest_service_lock *lock)
 {
     uint64_t r = __atomic_load_n(&lock->readers, __ATOMIC_ACQUIRE);
-    return (r | r >> 8 | r >> 16) & 0xff;
+    return (r | r >> SERVICE_GATE_BANK_WIDTH | r >> (2u * SERVICE_GATE_BANK_WIDTH)) & SERVICE_GATE_BANK_MASK;
 }
 #else
 /* For the token holder (it owns the token): 1 once no converted call is in

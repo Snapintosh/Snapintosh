@@ -86,6 +86,25 @@ PINS = {
         bundles={'com.apple.kernel': 222, 'com.apple.driver.AppleT8140CLPC': 18},
         closure_sha256='3c74c369892fd5f04315755ec01b579f33085a4723ab42e0d05bc81660d1ebeb',
     ),
+    '425443373a0fd1a7f5cac5a772aa18e43f40e6f71fe0f21cf8a468b33180983f': dict(
+        sites=236,
+        registers={
+            'PMC0 MRS': 30, 'PMC0 MSR': 2, 'PMC1 MRS': 28, 'PMC1 MSR': 2,
+            'PMC2 MRS': 3, 'PMC2 MSR': 4, 'PMC3 MRS': 3, 'PMC3 MSR': 4,
+            'PMC4 MRS': 3, 'PMC4 MSR': 4, 'PMC5 MRS': 3, 'PMC5 MSR': 4,
+            'PMC6 MRS': 3, 'PMC6 MSR': 4, 'PMC7 MRS': 3, 'PMC7 MSR': 4,
+            'PMC8 MRS': 3, 'PMC8 MSR': 4, 'PMC9 MRS': 3, 'PMC9 MSR': 4,
+            'PMCR0 MRS': 1, 'PMCR0 MSR': 8, 'UPMSR MRS': 1, 'UPMSR MSR': 2,
+            'GXF_STATUS_EL1 MRS': 1,
+            'S3_4_C15_C15_6 MRS': 2, 'S3_4_C15_C15_6 MSR': 1,
+            'S3_4_C15_C10_4 MRS': 3, 'S3_4_C15_C10_4 MSR': 5,
+            'S3_1_C15_C1_5 MRS': 2, 'S3_1_C15_C1_5 MSR': 4,
+            'S3_4_C15_C1_4 MRS': 38, 'S3_4_C15_C1_4 MSR': 26,
+            'AMX_STATE_T_EL1 MRS': 21, 'AMX_STATE_T_EL1 MSR': 3,
+        },
+        bundles={'com.apple.kernel': 218, 'com.apple.driver.AppleT6041CLPC': 18},
+        closure_sha256='d4d11278580fc6a902a53a55444eea5ce916d4833281e8c4ae6d4f698163ffa1',
+    ),
 }
 
 

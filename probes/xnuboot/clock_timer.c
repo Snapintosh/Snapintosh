@@ -209,7 +209,7 @@ static void timer_arm(struct context *c, uint64_t physical, uint64_t device_due)
 #endif
     if (c->host_cpus) delay=guest_ipi_poll_delay(vcpu_of(c)->clock_rate.host_hz,delay);
     /* CPU0 polls q1n1 for a host stop no less often than asked. */
-    const struct early_stop_params *stop = &c->params->early_stop;
+    const struct early_stop_params *stop = &c->params->early_stop; EVIDENCE_CAP(c, physical, delay)
     if (!vcpu_of(c)->slot && (stop->flags & EARLY_STOP_F_HOST)) {
         uint64_t poll = c->params->clock_host_hz / 1000 * stop->host_poll_ms;
         if (poll && poll < delay) delay = poll;

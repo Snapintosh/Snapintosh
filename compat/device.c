@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "device.h"
 #include "ans.h"
+#include "cpu.h"
 
 _Static_assert(sizeof(struct device_model) == DEVICE_MODEL_WORDS * 8,
                "device descriptor loader ABI");

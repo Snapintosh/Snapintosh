@@ -231,6 +231,9 @@ static unsigned run_case(const struct adreno_ops *o, const struct adreno_params 
     }
     if ((RD(o, ADRENO_RBBM_INT_0_STATUS) & ADRENO_IB_RBBM_INT_ERRORS) ||
         (RD(o, ADRENO_CP_INTERRUPT_STATUS_GLOBAL) & ADRENO_IB_CP_GLOBAL_FAULTS) ||
+#if SNAP_ADRENO_A7XX
+        RD(o, ADRENO_CP_HW_FAULT) ||
+#endif
         (RD(o, ADRENO_CB0 + ADRENO_CB_FSR) & ADRENO_CB_FSR_FAULT) || RD(o, ADRENO_SMMU_SGFSR))
         return ADRENO_COHERENT_STATE_GPU_ERROR;
     /* The witness again: still resident, so nothing between the proof and the GPU's access (the ring, the

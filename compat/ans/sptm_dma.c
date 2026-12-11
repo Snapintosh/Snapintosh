@@ -34,7 +34,14 @@ static int map_pages(struct ans_state *s, const struct ans_ops *o, const uint64_
     volatile uint8_t *l = count ? o->map(o->ctx, x[3], count * 8) : 0;
     if (!t || (count && !l)) return refuse(s, ANS_E_ADDRESS, x[2], x[3]);
     uint16_t dir = (uint16_t)((t[0] | t[1] << 8) & 0x1f00), nlb = (uint16_t)(t[4] | t[5] << 8);
+#if defined(SNAP_T6041) && SNAP_T6041
+    /* T6041 AppleANS3CGv2Controller submits kIODirectionInOut (0x300) vendor
+     * admin commands (qid==0); take a writable DMA ref and let nvme_model
+     * answer unsupported opcodes with STATUS_INVALID_OPCODE. Keep I/O strict. */
+    if ((dir & 0x300) == 0x300 && qid != 0) return refuse(s, ANS_E_DIRECTION, cid, dir);
+#else
     if ((dir & 0x300) == 0x300) return refuse(s, ANS_E_DIRECTION, cid, dir);  /* nvme-tl-wa */
+#endif
     c->dir = dir; c->nlb = nlb; c->qid = (uint8_t)qid; c->count = 0;
     if (!count) {
         if (nlb) return refuse(s, ANS_E_SPTM_ARG, cid, nlb);

@@ -391,12 +391,12 @@ static uint64_t user_hw_root(struct context *c,struct sptm_root_cached *e,unsign
      * (the guest root or a copy of it). */
     if(hw_walk_of_entry(c->hw_walk,e)) {
         const struct native_cpu *n=&c->native_cpu[cpu];
-        return n->installed && n->w<2 ? n->ttbr0[n->w][n->k&1]&PT_OA_MASK : 0;
+        return n->installed && n->w<NATIVE_USER_VARIANTS ? n->ttbr0[n->w][n->k&1]&PT_OA_MASK : 0;
     }
 #endif
 #if SNAP_NATIVE_TABLES
     const struct native_cpu *n=&c->native_cpu[cpu];
-    return n->installed && n->w<2 ? native_views_root(&UVIEWS(c)[e-c->user_roots.cache],n->w) : 0;
+    return n->installed && n->w<NATIVE_USER_VARIANTS ? native_views_root(&UVIEWS(c)[e-c->user_roots.cache],n->w&1) : 0;
 #else
     return sprr_views_root(&UVIEWS(c)[e-c->user_roots.cache],cpu);
 #endif

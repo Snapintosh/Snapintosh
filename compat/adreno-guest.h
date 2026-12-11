@@ -2,6 +2,20 @@
 #ifndef SNAP_ADRENO_GUEST_H
 #define SNAP_ADRENO_GUEST_H
 
+#include "platform.h"
+
+/* Opt-in Adreno a7xx (X1-85 / gen70500, chip_id 0x43050c01) gate for Surface Pro 11.
+ * Requires SNAP_PLATFORM_SP11=1; default 0 keeps every A16 path byte-identical. */
+#ifndef SNAP_ADRENO_A7XX
+#define SNAP_ADRENO_A7XX 0
+#endif
+#if SNAP_ADRENO_A7XX != 0 && SNAP_ADRENO_A7XX != 1
+#error "SNAP_ADRENO_A7XX is 0 or 1"
+#endif
+#if SNAP_ADRENO_A7XX && !SNAP_PLATFORM_SP11
+#error "SNAP_ADRENO_A7XX requires SNAP_PLATFORM_SP11=1"
+#endif
+
 /* Private monitor-owned-ring probe, advertised by the GPU ADT node.
  * x0=request, x1=IOVA, x2=u32 value, x3=0; results: signed status, observed
  * value (zero on failure), poll ticks, ring WPTR. ELR already follows HVC. */
@@ -73,6 +87,9 @@
 /* agents/gpu-va-wide: the GPU node's u32 GPU VA width, 34, only in a tree for an ADRENO_VA_WIDE monitor
  * (probes/adreno.py GPU_VA_BITS_PROPERTY). A kext built with ADRENO_VA_WIDE refuses to start without it. */
 #define ADRENO_GPU_VA_BITS_PROPERTY "snapintosh,gpu-va-bits"
+/* Optional panel geometry properties on the GPU / adreno-display node (SP11 2880x1920 OLED). */
+#define ADRENO_PANEL_WIDTH_PROPERTY "snapintosh,panel-width"
+#define ADRENO_PANEL_HEIGHT_PROPERTY "snapintosh,panel-height"
 #define ADRENO_GUEST_IB_ABI 1
 #define ADRENO_IB_ALIGN 64u
 #define ADRENO_IB_ALIGN_UP(bytes) (((bytes) + (ADRENO_IB_ALIGN - 1ull)) & ~(ADRENO_IB_ALIGN - 1ull))
@@ -101,7 +118,13 @@
  * TSBWRITEERROR, SWFUSEVIOLATION; CP_INTERRUPT_STATUS_GLOBAL HWFAULT{BR..DDEBV} | SWFAULT{BR..DDEBV};
  * RBBM_STATUS CP_AHB_BUSY_CX_MASTER (the CPU's own register access, ignored for idle). */
 #define ADRENO_IB_RBBM_INT_ERRORS 0x33c002c2u
+#if SNAP_ADRENO_A7XX
+/* A7XX has no CP_INTERRUPT_STATUS_GLOBAL; CP_INTERRUPT_STATUS (0x0823, A6XX_CP_INT) reports
+ * all CP faults across BR, LPAC and BV (bits 0..2, 4..17; a6xx.xml variants A7XX-). */
+#define ADRENO_IB_CP_GLOBAL_FAULTS 0x0003fff7u
+#else
 #define ADRENO_IB_CP_GLOBAL_FAULTS 0x007f007fu
+#endif
 #define ADRENO_IB_RBBM_IDLE_IGNORE 0x00000001u
 
 /* ---- Asynchronous completion: ADRENO_GUEST_IB_START / ADRENO_GUEST_IB_POLL (monitor SNAP_ADRENO_IB_ASYNC) ------

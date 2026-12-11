@@ -23,12 +23,18 @@ CPU_LEVELS_KHZ = {
     1: [355200, 883200, 1132800, 1382400, 1593600, 1785600, 1996800, 2188800, 2400000, 2611200, 2822400, 3033600,
         3225600, 3436800, 3628800, 3801600, 3955200, 4128000, 4281600, 4454400, 4800000, 5011200]}
 CPU_LEVELS_KHZ[2] = CPU_LEVELS_KHZ[1]
+SP11_CPU_KHZ = [710400, 806400, 998400, 1190400, 1440000, 1670400, 1920000, 2188800, 2515200, 2707200,
+                2976000, 3206400, 3417600, 3417600, 3417600, 4012800, 0, 0, 0, 0, 0, 0]
 GPU_MHZ = [0, 310, 410, 572, 760, 820, 915, 1070, 1185, 1350, 1550, 1700]   # ABI <= 3 used 1..6
+SP11_GPU_MHZ = [0, 300, 390, 550, 687, 687, 687, 687, 687, 687, 687, 687]
 CPU_STATUS = {0: 'off', 1: 'running', 2: 'stopped (restored)'}
 GPU_STATUS = {0: 'off', 1: 'running', 2: 'latched (no more votes)', 3: 'stopped (restored)'}
 GPU_ERRORS = {0: 'ok', 1: 'range', 2: 'host record', 3: 'queue corrupt', 4: 'queue busy', 5: 'timeout',
               6: 'nack', 7: 'response queue', 8: 'address refused'}
-OFF_REASON = {0: '', 1: 'no thermal guard', 2: 'no counter frequency / arena', 3: 'no governed domain'}
+CPU_OFF_REASON = {0: '', 1: 'no thermal guard', 2: 'no counter frequency / arena', 3: 'no governed domain',
+                  4: 'CPUCP LEVEL_GET not published at start'}
+GPU_OFF_REASON = {0: '', 1: 'no thermal guard', 2: 'no counter frequency / arena', 3: 'queue unavailable',
+                  4: 'no HFI START for this GMU boot', 5: 'host record is for another arena'}
 
 
 def signed(v):
@@ -77,13 +83,13 @@ CPU_DOMAIN_U32 = ('level requested floor ceiling restore initial_get cap walk wr
                   'limits_changes refused_mask granted_max unknown_ms reprobes accepted').split()
 
 
-def cpu(words):
+def cpu(words, sp11=False):
     if len(words) < 13:
         raise ValueError(f'CPU block has {len(words)} words')
     head = dict(zip('magic abi status reason hz window_ticks next_window windows thermal_mc thermal_clamp hispeed '
                     'restores thermal_eff_mc'.split(), words[:13]))
     out = dict(abi=head['abi'], status=CPU_STATUS.get(head['status'], head['status']),
-               off_reason=OFF_REASON.get(head['reason']), windows=head['windows'],
+               off_reason=CPU_OFF_REASON.get(head['reason']), windows=head['windows'],
                seconds=round(head['windows'] * 0.02, 1),
                last_thermal_c=round(signed(head['thermal_mc']) / 1000, 1) if head['thermal_mc'] != 1 << 63 else None,
                thermal_clamp_streak=head['thermal_clamp'], hispeed_jumps=head['hispeed'], restores=head['restores'],
@@ -111,10 +117,12 @@ def cpu(words):
         at += 25
         if not slots:
             continue
-        khz = CPU_LEVELS_KHZ[d]
+        khz = SP11_CPU_KHZ if sp11 else CPU_LEVELS_KHZ[d]
+        nslots = 12 if sp11 else 6
+        dom_name = f'NCC{d}' if sp11 else f'PDP{d}'
         total = sum(res)
-        out['domains'][f'PDP{d}'] = dict(
-            vcpu_slots=[n for n in range(6) if slots >> n & 1], granted_level=f['level'],
+        out['domains'][dom_name] = dict(
+            vcpu_slots=[n for n in range(nslots) if slots >> n & 1], granted_level=f['level'],
             last_requested=f['requested'], floor=f['floor'], ceiling=f['ceiling'], firmware_cap=f['cap'],
             walking=bool(f['walk']), restore_level=f['restore'], level_get_at_start=f['initial_get'],
             granted_max=f['granted_max'], fastchannel_writes=f['writes'], accepted=f['accepted'],
@@ -143,10 +151,11 @@ def celsius(v):
     return None if v == -(1 << 63) else round(v / 1000, 1)
 
 
-def gpu(words):
+def gpu(words, sp11=False):
     need = 39
     if len(words) < need:
         raise ValueError(f'GPU block has {len(words)} words, expected {need}')
+    gmhz = SP11_GPU_MHZ if sp11 else GPU_MHZ
     f = dict(zip(GPU_V1, words[:32]))
     nres = 12 if f['abi'] >= 4 else 7          # residency words: OPP 0..11 (ABI 4) or 0..6
     res = list(words[32:32 + nres])
@@ -154,17 +163,17 @@ def gpu(words):
     hz = f['hz'] or 19200000
     total = sum(res[1:]) or 1
     unit = 1e-3 if f['abi'] >= 2 else 0.05          # ABI 2: ms; ABI 1: 50 ms windows (each at least 50 ms)
-    out = dict(abi=f['abi'], status=GPU_STATUS.get(f['status'], f['status']), off_reason=OFF_REASON.get(f['reason']),
-               arena=hex(f['arena']), opp=f['opp'], mhz=GPU_MHZ[f['opp']] if f['opp'] < nres else None,
-               ceiling_mhz=GPU_MHZ[f['ceiling']] if f['ceiling'] < nres else None, windows=f['windows'],
+    out = dict(abi=f['abi'], status=GPU_STATUS.get(f['status'], f['status']), off_reason=GPU_OFF_REASON.get(f['reason']),
+               arena=hex(f['arena']), opp=f['opp'], mhz=gmhz[f['opp']] if f['opp'] < nres else None,
+               ceiling_mhz=gmhz[f['ceiling']] if f['ceiling'] < nres else None, windows=f['windows'],
                submissions=f['submissions'], votes=f['votes'], acks=f['acks'], errors=f['errors'],
                last_error=GPU_ERRORS.get(f['last_error'], f['last_error']), last_seq=f['last_seq'],
                skipped_messages=f['skipped_messages'], deferred_while_in_flight=f['deferred'],
                send_ms_max=round(f['send_ticks_max'] / hz * 1e3, 3),
                send_ms_mean=round(f['send_ticks_total'] / max(f['acks'], 1) / hz * 1e3, 3),
                hispeed_jumps=f['hispeed'], restores=f['restores'],
-               seconds_at_mhz={GPU_MHZ[o]: round(res[o] * unit, 1) for o in range(1, nres) if res[o]},
-               mean_mhz=round(sum(res[o] * GPU_MHZ[o] for o in range(1, nres)) / total))
+               seconds_at_mhz={gmhz[o]: round(res[o] * unit, 1) for o in range(1, nres) if res[o]},
+               mean_mhz=round(sum(res[o] * gmhz[o] for o in range(1, nres)) / total))
     if f['abi'] >= 2 and len(words) >= base + len(GPU_V2):
         r = dict(zip(GPU_V2, words[base:base + len(GPU_V2)]))
         out.update(race_to_idle=dict(
@@ -172,7 +181,7 @@ def gpu(words):
             hot_seconds=round(r['hot_ms'] / 1e3, 1), idle_downs=r['idle_downs'],
             long_ibs=r['long_flights'], longest_flight_ms=round(r['flight_max_seen'] / hz * 1e3, 1),
             flights=r['flights_seen'], flights_ended=r['ended_seen'],
-            last_top_mhz=GPU_MHZ[r['top']] if r['top'] < nres else None))
+            last_top_mhz=gmhz[r['top']] if r['top'] < nres else None))
     at = base + len(GPU_V2)
     if f['abi'] >= 3 and len(words) >= at + len(GPU_V3):
         r = dict(zip(GPU_V3, words[at:at + len(GPU_V3)]))
@@ -184,7 +193,7 @@ def gpu(words):
                               hotspot_as_clamped_c=celsius(f['thermal_eff_mc']),
                               clamped_by_die_s=round(r['clamp_die_ms'] / 1e3, 1),
                               clamped_by_hotspot_s=round(r['clamp_spot_ms'] / 1e3, 1),
-                              limits='die 75->85 C, hotspot 88->93 C')
+                              limits='die 58->72 C, hotspot 65->78 C' if sp11 else 'die 75->85 C, hotspot 88->93 C')
     at += len(GPU_V3)
     if f['abi'] >= 4 and len(words) >= at + 2 + 12:
         hfi_opps, bw_rows = words[at], words[at + 1]
@@ -193,9 +202,9 @@ def gpu(words):
         for o in range(1, 12):
             n, us = flights[o] >> 32, flights[o] & 0xffffffff
             if n:
-                per[GPU_MHZ[o]] = dict(flights=n, mean_ms=round(us / n / 1e3, 2))
+                per[gmhz[o]] = dict(flights=n, mean_ms=round(us / n / 1e3, 2))
         out['table'] = dict(hfi_opps=hfi_opps, legacy_record=hfi_opps == 0, bw_rows=bw_rows,
-                            top_mhz=GPU_MHZ[min(hfi_opps or 6, 11)],
+                            top_mhz=gmhz[min(hfi_opps or (4 if sp11 else 6), 11)],
                             note='hfi_opps: the OPPs in the perf TABLE q1n1 sent (host record word 21); 0: an older '
                                  'q1n1, read as 6')
         out['flights_by_mhz'] = dict(per, note='flights that started and ended at one OPP with no vote between '
@@ -203,7 +212,7 @@ def gpu(words):
     return out
 
 
-def decode_block(raw):
+def decode_block(raw, sp11=False):
     words = struct.unpack(f'<{len(raw) // 8}Q', raw[:len(raw) // 8 * 8])
     if not words or words[0] != MAGIC:
         return None
@@ -211,9 +220,9 @@ def decode_block(raw):
     cpu_words, gpu_words = header >> 16 & 0xffff, header >> 32 & 0xffff
     out = dict(cpu_dvfs=bool(header & 1), gpu_dvfs=bool(header & 2))
     if header & 1:
-        out['cpu'] = cpu(words[2:2 + cpu_words])
+        out['cpu'] = cpu(words[2:2 + cpu_words], sp11=sp11)
     if header & 2:
-        out['gpu'] = gpu(words[2 + cpu_words:2 + cpu_words + gpu_words])
+        out['gpu'] = gpu(words[2 + cpu_words:2 + cpu_words + gpu_words], sp11=sp11)
     return out
 
 
@@ -221,10 +230,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('report', type=Path)
     ap.add_argument('--raw', action='store_true', help='the file starts at the magic')
+    ap.add_argument('--sp11', action='store_true', help='decode using SP11 X1E80100 CPU/GPU OPP tables')
     args = ap.parse_args()
     data = args.report.read_bytes()
     block = data if args.raw else data[OFFSET:OFFSET + 8 * 190]
-    out = decode_block(block)
+    out = decode_block(block, sp11=args.sp11)
     if out is None:
         print('no DVFSREP1 record (a build without SNAP_CPU_DVFS/SNAP_GPU_DVFS, or a stop before the record)')
         return 1

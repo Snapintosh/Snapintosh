@@ -28,7 +28,7 @@ int xnuboot_setup(uint64_t work, uint64_t size, uint64_t params, uint64_t out,
     for (unsigned n = 0; n < GUEST_CPU_COUNT; n++) {
         c->vcpus[n].context = c;
         c->vcpus[n].slot = n;
-        c->vcpus[n].vmpidr = 0x80000000UL | (n < 4 ? n : 0x100+n-4);
+        c->vcpus[n].vmpidr = 0x80000000UL | (n < 4 ? n : n < 8 ? 0x100 + (n - 4) : 0x200 + (n - 8));
         sprr_root_reset(&c->user_roots.sprr[n],0);
         if(!sptm_root_note_loaded(&c->user_roots,c->root_loaded,n))return 1;
         pauth_user_init(&c->user_pauth[n]);
@@ -66,13 +66,27 @@ int xnuboot_setup(uint64_t work, uint64_t size, uint64_t params, uint64_t out,
     c->next_table += HW_WALK_PAGES * 4096;
 #endif
     c->work_end = work + size;
+#ifndef SNAP_TXM_NATIVE_BASE
+#define SNAP_TXM_NATIVE_BASE 0xb0600000
+#endif
+#ifndef SNAP_TXM_NATIVE_DYNAMIC
+#define SNAP_TXM_NATIVE_DYNAMIC 0
+#endif
     if(c->params->txm_native.image) {
         const struct txm_native_params *n=&c->params->txm_native;
-        if(n->image!=0xb0600000 || n->size!=TXM_NATIVE_BYTES ||
+#if SNAP_TXM_NATIVE_DYNAMIC
+        if(n->image<0x20000000UL || n->image>0xf0000000UL || (n->image&0x3fff) || n->size!=TXM_NATIVE_BYTES ||
+#else
+        if(n->image!=SNAP_TXM_NATIVE_BASE || n->size!=TXM_NATIVE_BYTES ||
+#endif
            size<TXM_NATIVE_BYTES || n->work!=work+size-TXM_NATIVE_BYTES ||
            (n->work&0x3fff) || !n->tree_size || n->tree_size>0x100000)return 1;
         c->work_end=n->work; /* Private crypto scratch must never become a shadow table. */
     } else if(c->params->txm_native.work || c->params->txm_native.size || c->params->txm_native.tree_size)return 1;
+#if SNAP_EVIDENCE_RING
+    /* compat/evidence-ring.h: the tail of the work area, taken before any page is allocated from it. */
+    if (evidence_setup(c)) return 1;
+#endif
 #if SNAP_S2_FAULT_RETRY
     /* compat/s2-fault-retry.h: one page, owner 0 (the pool's owner bytes
      * start zero), zeroed through a uint64_t view and stored without a note
@@ -114,6 +128,10 @@ int xnuboot_setup(uint64_t work, uint64_t size, uint64_t params, uint64_t out,
     for(unsigned i=0;i<SPTM_ROOT_CACHE;i++) {
         UOWNERS(c)[i].context=c;UOWNERS(c)[i].owner=i+1;
     }
+#if SNAP_SP11_CPU_START_ACK
+    /* Not part of struct context, so not zeroed above: the work area is not cleared by the host and an earlier run's counts must not be this run's. */
+    for (unsigned n = 0; n < sizeof(struct cpu_start_ack) / 8; n++) ((volatile uint64_t *)cpu_start_ack_of(c))[n] = 0;
+#endif
     return 0;
 }
 

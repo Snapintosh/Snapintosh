@@ -21,6 +21,10 @@ NUB_PARENT = '/device-tree/arm-io'
 NUB_NODE = NUB_PARENT + '/snapintosh-boot-display'
 NUB_MATCH = 'snapintosh,boot-framebuffer'
 KERNEL_SHA256 = 'dc9019ae39187b36936c2c513b485e513f15cd966b5c887ac88ffd2925976c62'
+ADMITTED_KERNELS = frozenset((
+    KERNEL_SHA256,
+    '425443373a0fd1a7f5cac5a772aa18e43f40e6f71fe0f21cf8a468b33180983f',  # J616c 26A428 mac16j (t6041)
+))
 HANDOFF_BASE = 0x2d8
 HANDOFF_MH = 0x2e0
 HANDOFF_END = 0x2e8
@@ -29,7 +33,7 @@ GRAPHICS_ID = 'com.apple.iokit.IOGraphicsFamily'
 
 
 def _prelink_info(image):
-    if hashlib.sha256(image.data).hexdigest() != KERNEL_SHA256:
+    if hashlib.sha256(image.data).hexdigest() not in ADMITTED_KERNELS:
         raise ValueError('boot framebuffer AuxKC requires the pinned J700 26A428 kernel')
     for name, va, size, off, length in image.segments:
         if name == '__PRELINK_INFO':

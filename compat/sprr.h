@@ -2,6 +2,10 @@
 #pragma once
 #include <stdint.h>
 
+#ifndef SNAP_USER_JIT
+#define SNAP_USER_JIT 0
+#endif
+
 /* Reached mac-v1 SPTM values, pinned by inspect-sprr-contract.py. This model
  * supplies root-switch reset and register readback. Changed permission writes
  * require a shadow transaction and are refused, never acknowledged/ignored. */
@@ -9,6 +13,12 @@
 #define SPRR_PPERM_INITIAL UINT64_C(0x2020a52a302abae6)
 #define SPRR_PMPRR_INITIAL UINT64_C(0x40010)
 #define SPRR_UPERM_TPRO_WRITE (UINT64_C(1)<<36)
+#define SPRR_UPERM_JIT_WRITE (UINT64_C(1)<<21)
+#if SNAP_USER_JIT
+#define SPRR_UPERM_MUTABLE (SPRR_UPERM_TPRO_WRITE|SPRR_UPERM_JIT_WRITE)
+#else
+#define SPRR_UPERM_MUTABLE SPRR_UPERM_TPRO_WRITE
+#endif
 #define SPRR_PPERM_MUTABLE (UINT64_C(0x100)|(UINT64_C(1)<<36))
 #define SPRR_ISS(op2,crm) ((3u<<20)|((op2)<<17)|(6u<<14)|(15u<<10)|((crm)<<1))
 #define SPRR_UPERM SPRR_ISS(5u,1u)
@@ -32,8 +42,11 @@ static inline void sprr_root_reset(struct sprr_state *s,unsigned flags)
 }
 static inline int sprr_fixed_state_valid(const struct sprr_state *s)
 {
-    return s && s->resets && (s->uperm&~SPRR_UPERM_TPRO_WRITE)==SPRR_UPERM_INITIAL &&
+    return s && s->resets && (s->uperm&~SPRR_UPERM_MUTABLE)==SPRR_UPERM_INITIAL &&
         (!(s->uperm&SPRR_UPERM_TPRO_WRITE) || (s->umprr&0xc0000)==0x40000) &&
+#if SNAP_USER_JIT
+        (!(s->uperm&SPRR_UPERM_JIT_WRITE) || (s->umprr&0x00c00)==0x00800) &&
+#endif
         (s->pperm&~SPRR_PPERM_MUTABLE)==SPRR_PPERM_INITIAL && s->pmprr==SPRR_PMPRR_INITIAL &&
         !(s->umprr&~UINT64_C(0x40800));
 }
@@ -76,10 +89,21 @@ static inline enum sprr_result sprr_uperm_write(struct sprr_state *s,uint64_t va
 {
     if(!sprr_fixed_state_valid(s))return SPRR_BAD_STATE;
     s->last_reg=SPRR_UPERM;s->last_value=value;sprr_count(&s->writes);
+#if SNAP_USER_JIT
+    int allow_tpro=(s->umprr&0xc0000)==0x40000;
+    int allow_jit=(s->umprr&0x00c00)==0x00800;
+    if((value&~SPRR_UPERM_MUTABLE)!=SPRR_UPERM_INITIAL ||
+       !(allow_tpro || allow_jit) ||
+       ((value&SPRR_UPERM_TPRO_WRITE) && !allow_tpro) ||
+       ((value&SPRR_UPERM_JIT_WRITE) && !allow_jit) || !change) {
+        sprr_count(&s->rejected);return SPRR_WRITE_UNIMPLEMENTED;
+    }
+#else
     if((value&~SPRR_UPERM_TPRO_WRITE)!=SPRR_UPERM_INITIAL ||
        (s->umprr&0xc0000)!=0x40000 || !change) {
         sprr_count(&s->rejected);return SPRR_WRITE_UNIMPLEMENTED;
     }
+#endif
     if(!change(ctx,value)) {sprr_count(&s->rejected);return SPRR_VIEW_FAILED;}
     s->uperm=value;return SPRR_OK;
 }
@@ -110,3 +134,8 @@ static inline unsigned sprr_pte_class(uint64_t pte)
  * write must not reuse this cache without translating its affected classes. */
 static inline int sprr_fixed_native_leaf(uint64_t pte)
 {return !!(UINT32_C(0xac88)&(1u<<sprr_pte_class(pte)));}
+static inline int sprr_dynamic_user_class(uint64_t pte)
+{
+    unsigned c=sprr_pte_class(pte);
+    return c==9 || (SNAP_USER_JIT && c==5);
+}

@@ -28,7 +28,7 @@ static int sptm_retype_rozone(void *ctx,uint64_t pa,uint64_t old_type,uint64_t n
      * permissions. No guest CPU may see an untranslated raw selector2 leaf. */
     shadow_tlb_sync(c);if(c->kernel_view_failed)return 0;
     kernel_class_proof_forget(c);
-    sptm_papt_commit(&m,&change);
+    papt_commit_noted(c,&m,&change);
     if(!transaction_publish(c))return 0;
     shadow_tlb_sync(c);if(c->kernel_view_failed)return 0;
     if(new_type==SPTM_MAC_ROZONE)c->papt_protects++;else c->papt_releases++;
@@ -58,7 +58,7 @@ static int sptm_retype_txm_default(void *ctx,uint64_t pa,uint64_t old_type,uint6
     /* Detach every CPU's path while the canonical aperture is still class3.
      * After commit, private class4 is always EL1 RO/NX, with no EL0 access. */
     shadow_tlb_sync(c);if(c->kernel_view_failed)return 0;
-    kernel_class_proof_forget(c);sptm_papt_commit(&m,&change);
+    kernel_class_proof_forget(c);papt_commit_noted(c,&m,&change);
     if(!transaction_publish(c))return 0;
     shadow_tlb_sync(c);if(c->kernel_view_failed)return 0;
     c->txm_donations++;return 1;
@@ -83,7 +83,7 @@ static int sptm_retype_txm_owned(void *ctx,uint64_t pa,uint64_t old_type,uint64_
      * fixed RO/NX selector11; release restores ordinary RW/NX selector3.
      * Keep the counted, separately mapped read-only kernel alias intact. */
     shadow_tlb_sync(c);if(c->kernel_view_failed)return 0;
-    kernel_class_proof_forget(c);sptm_papt_commit(&m,&change);
+    kernel_class_proof_forget(c);papt_commit_noted(c,&m,&change);
     if(!transaction_publish(c))return 0;
     shadow_tlb_sync(c);if(c->kernel_view_failed)return 0;
     if(new_type==SPTM_MAC_TXM_OWNED)c->txm_imports++;else c->txm_releases++;
@@ -140,7 +140,7 @@ static int sptm_retype_user_exec(void *ctx,uint64_t pa,uint64_t old_type,uint64_
     /* Class11 uses fixed ARM permissions on all CPUs, so no new private
      * branches are needed. Existing private paths still receive the update. */
     kernel_class_proof_forget(c);
-    sptm_papt_commit(&m,&change);
+    papt_commit_noted(c,&m,&change);
     if(!transaction_publish(c))return 0;
     shadow_tlb_sync(c);if(c->kernel_view_failed)return 0;
     if(new_type==SPTM_MAC_USER_EXEC) {
@@ -182,6 +182,35 @@ static int sptm_retype_user_tpro(void *ctx,uint64_t pa,uint64_t old_type,uint64_
     else c->user_tpro_releases++;
     return 1;
 }
+#if SNAP_USER_JIT
+static int sptm_retype_user_jit(void *ctx,uint64_t pa,uint64_t old_type,uint64_t new_type)
+{
+    struct context *c=ctx;const struct params *p=c->params;
+    struct sptm_memory m=sptm_context_memory(c);
+    struct sptm_update_backend b={.kernel_root=p->ttbr1_root,
+        .shadow_root=c->vcpus[0].shadow_root,.map_shadow=sptm_shadow_map,.ctx=c,
+        .admit=SNAP_NATIVE_WRITER_ADMISSION ? native_writer_admit_high:0};
+    struct sptm_aperture a={p->mem_low,p->ram_aperture_va,p->mem_high-p->mem_low};
+    struct sptm_moved moved=xnu_moved(c);
+    struct sptm_papt_change change;
+    if(sptm_papt_prepare(&m,&b,&a,&moved,pa,old_type,new_type,&change)!=SPTM_OK)return 0;
+    for(unsigned i=0;i<change.count;i++)
+        if(sprr_pte_class(change.leaf[i].after)==9)return 0;
+    /* XNU_USER_JIT (type 16, byte6=0xb) seals the kernel physical aperture to
+     * fixed RO/NX class11 (identical to XNU_USER_EXEC) and restores RW/NX
+     * class3 on release. */
+    kernel_class_proof_forget(c);
+    papt_commit_noted(c,&m,&change);
+    if(!transaction_publish(c))return 0;
+    shadow_tlb_sync(c);if(c->kernel_view_failed)return 0;
+    if(new_type==SPTM_MAC_USER_JIT) {
+        publish(pa,pa+SPTM_MAC_FRAME_SIZE);
+        __asm__ volatile("ic ialluis; dsb ish; isb" ::: "memory");
+        c->user_exec_cache_syncs++;
+    }
+    return 1;
+}
+#endif
 
 static int sptm_retire_user_root(void *ctx, uint64_t pa, uint16_t asid)
 {
@@ -274,9 +303,31 @@ static int sptm_configure_user_root(void *ctx,uint64_t root,uint16_t before,uint
             if((before^after)!=SPTM_MAC_ROOT_FLAG_UMPRR11 || hr->entry.flags!=before)return 0;
             for(unsigned cpu=0;cpu<GUEST_CPU_COUNT;cpu++)
                 if(!hw_walk_loaded_valid(&c->user_roots,c->hw_walk,c->root_loaded,cpu))return 0;
+#if SNAP_USER_JIT
+            /* hw_walk_attach pre-allocated all 4 L0 copies for every format-1
+             * root, so every CPU holding this root already walks its variant
+             * copy; update flags and per-CPU UMPRR state across all active CPUs. */
+            if(!hr->count)return 0;
+            uint64_t next_umprr=sptm_root_policy_umprr(after);
+            if(!(after&SPTM_MAC_ROOT_FLAG_UMPRR11)) {
+                for(unsigned cpu=0;cpu<GUEST_CPU_COUNT;cpu++)
+                    if(c->user_roots.active[cpu]==root &&
+                       (c->user_roots.sprr[cpu].uperm&SPRR_UPERM_JIT_WRITE))return 0;
+            }
+            hr->entry.flags=after;
+            hr->umprr=next_umprr;
+            for(unsigned cpu=0;cpu<GUEST_CPU_COUNT;cpu++)
+                if(c->user_roots.active[cpu]==root) {
+                    __atomic_store_n(&c->user_roots.sprr[cpu].umprr,next_umprr,__ATOMIC_RELEASE);
+                    c->user_view_state[cpu].umprr=next_umprr;
+                    c->root_loaded[cpu].flags=after;
+                }
+            return 1;
+#else
             hr->entry.flags=after;
             hr->umprr=((uint64_t)(after&8)<<15)|((uint64_t)(after&1)<<11);
             return 1;
+#endif
         }
         /* A cached root, with hardware-walk roots possibly active elsewhere. */
         return hw_walk_configure_active(&c->user_roots,c->hw_walk,c->root_loaded,root,before,after);

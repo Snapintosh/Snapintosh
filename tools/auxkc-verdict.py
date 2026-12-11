@@ -25,7 +25,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 STAGES = ('placed', 'slid', 'accepted', 'activated', 'started')
-MARKERS = {'org.snapintosh.driver.SnapHello': 'SnapHello: AuxKC kext started'}
+MARKERS = {'org.snapintosh.driver.SnapHello': 'SNAPHELLO: start OK'}      # drivers/snap-hello/hello.cpp logs `SNAPHELLO: start OK <build>`
 # OSKext refusal text, each checked against `strings` of the pinned 26A428
 # kernel (kernel.release.t8140); "marked as NOT loadable" is the runtime
 # expansion of "KextLog: AuxKC bundle %s marked as %s".

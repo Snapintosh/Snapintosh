@@ -24,7 +24,7 @@ from coresight import CoreSightBootSpec
 from chipid import ChipIDBootSpec
 from ramdisk import InstalledRootSpec, RootHashSpec
 from trustcache import TrustCacheSpec, AugmentedTrustCacheSpec
-from adreno import AdrenoSpec
+from adreno import AdrenoSpec, CHIP_ID_SP11, PANEL_SP11
 from i2cinput import I2CInputSpec
 
 
@@ -786,6 +786,22 @@ J700_26A428_XARS_UNIFORM_AUXKC_INSTALLED_ADRENO_METAL_DISPLAY_SKS_QUIET_INPUT_TO
     i2c_input=I2CInputSpec(keyboard=True, touchpad=True),
 )
 
+# Opt-in Surface Pro 11 (X1E80100, Adreno X1-85 a7xx / gen70500, chip_id 0x43050c01, 2880x1920 OLED)
+# GPU profiles. Pair with a monitor built with -DSNAP_PLATFORM_SP11=1 -DSNAP_ADRENO_A7XX=1 and an
+# adoption record from sp11gpu.py adopt. Default A16 profiles stay unchanged.
+J700_26A428_XARS_UNIFORM_AUXKC_ADRENO_SP11 = replace(
+    J700_26A428_XARS_UNIFORM_AUXKC_ADRENO,
+    name='j700ap-26A428-xars-uniform-auxkc-adreno-sp11',
+    adreno=replace(J700_26A428_XARS_UNIFORM_AUXKC_ADRENO.adreno,
+                   chip_id=CHIP_ID_SP11, panel_size=PANEL_SP11),
+)
+J700_26A428_XARS_UNIFORM_AUXKC_INSTALLED_ADRENO_METAL_DISPLAY_SKS_QUIET_SP11 = replace(
+    J700_26A428_XARS_UNIFORM_AUXKC_INSTALLED_ADRENO_METAL_DISPLAY_SKS_QUIET,
+    name='j700ap-26A428-xars-uniform-auxkc-installed-adreno-metal-display-sks-quiet-sp11',
+    adreno=replace(J700_26A428_XARS_UNIFORM_AUXKC_INSTALLED_ADRENO_METAL_DISPLAY_SKS_QUIET.adreno,
+                   chip_id=CHIP_ID_SP11, panel_size=PANEL_SP11),
+)
+
 PROFILES = {p.name: p for p in (J700_26A428, J700_26A428_NO_CLPC,
                                J700_26A428_SEP_PRELOAD, J700_26A428_BOOTFB,
                                J700_26A428_BOOTFB_NUB, J700_26A428_BOOTFB_NO_USB,
@@ -797,6 +813,7 @@ PROFILES = {p.name: p for p in (J700_26A428, J700_26A428_NO_CLPC,
                                J700_26A428_XARS_UNIFORM_AUXKC,
                                J700_26A428_XARS_UNIFORM_AUXKC_ADRENO,
                                J700_26A428_XARS_UNIFORM_AUXKC_ADRENO_NODART,
+                               J700_26A428_XARS_UNIFORM_AUXKC_ADRENO_SP11,
                                J700_26A428_XARS_UNIFORM_AUXKC_ANS,
                                J700_26A428_XARS_UNIFORM_AUXKC_INSTALLED,
                                J700_26A428_XARS_UNIFORM_AUXKC_INSTALLED_ADRENO,
@@ -804,6 +821,7 @@ PROFILES = {p.name: p for p in (J700_26A428, J700_26A428_NO_CLPC,
                                J700_26A428_XARS_UNIFORM_AUXKC_INSTALLED_ADRENO_METAL_DISPLAY,
                                J700_26A428_XARS_UNIFORM_AUXKC_INSTALLED_ADRENO_METAL_DISPLAY_SKS,
                                J700_26A428_XARS_UNIFORM_AUXKC_INSTALLED_ADRENO_METAL_DISPLAY_SKS_QUIET,
+                               J700_26A428_XARS_UNIFORM_AUXKC_INSTALLED_ADRENO_METAL_DISPLAY_SKS_QUIET_SP11,
                                J700_26A428_XARS_UNIFORM_AUXKC_INSTALLED_ADRENO_METAL_DISPLAY_SKS_QUIET_INPUT,
                                J700_26A428_XARS_UNIFORM_AUXKC_INSTALLED_ADRENO_METAL_DISPLAY_SKS_QUIET_INPUT_TOUCHPAD)}
 

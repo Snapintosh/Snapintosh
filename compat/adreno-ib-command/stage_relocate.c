@@ -48,52 +48,53 @@ static int register_field(uint32_t base, struct field *f, int *textures)
                         KIND(ADRENO_IB_RELOC_RESOURCE), 0};
     *textures = 0;
     switch (base) {
-    case A8XX_REG_RB_MRT_BASE: case A8XX_REG_RB_A2D_DEST_BUFFER_BASE: case A8XX_REG_RB_DEPTH_BUFFER_BASE:
-    case A8XX_REG_GRAS_LRZ_BUFFER_BASE: case A8XX_REG_GRAS_LRZ_FAST_CLEAR_BUFFER_BASE:
-    case A8XX_REG_SP_VS_PVT_MEM_BASE: case A8XX_REG_SP_PS_PVT_MEM_BASE: case A8XX_REG_SP_CS_PVT_MEM_BASE:
+    case IB_REG(RB_MRT_BASE): case IB_REG(RB_A2D_DEST_BUFFER_BASE): case IB_REG(RB_DEPTH_BUFFER_BASE):
+    case IB_REG(GRAS_LRZ_BUFFER_BASE): case IB_REG(GRAS_LRZ_FAST_CLEAR_BUFFER_BASE):
+    case IB_REG(SP_VS_PVT_MEM_BASE): case IB_REG(SP_PS_PVT_MEM_BASE): case IB_REG(SP_CS_PVT_MEM_BASE):
         f->write = 1;                  /* the GPU writes through these: RESOURCE with WRITE access only */
         return 1;
-    case A8XX_REG_RB_COLOR_FLAG_BUFFER_ADDR:   /* Mesa writes the RT base here even without UBWC (design 5.1) */
-    case A8XX_REG_TPL1_A2D_SRC_TEXTURE_BASE: case A8XX_REG_TPL1_A2D_SRC_TEXTURE_FLAG_BASE:
+    case IB_REG(RB_COLOR_FLAG_BUFFER_ADDR):   /* Mesa writes the RT base here even without UBWC (design 5.1) */
+    case IB_REG(TPL1_A2D_SRC_TEXTURE_BASE): case IB_REG(TPL1_A2D_SRC_TEXTURE_FLAG_BASE):
         return 1;
-    case A8XX_REG_VFD_VERTEX_BUFFER_BASE:
+    case IB_REG(VFD_VERTEX_BUFFER_BASE):
         f->align = ADRENO_IB_ALIGN_LOG2_VERTEX;
         f->kinds |= KIND(ADRENO_IB_RELOC_PACKAGE);
         return 1;
-    case A8XX_REG_SP_VS_BASE: case A8XX_REG_SP_PS_BASE: case A8XX_REG_SP_CS_BASE:
+    case IB_REG(SP_VS_BASE): case IB_REG(SP_PS_BASE): case IB_REG(SP_CS_BASE):
         f->align = ADRENO_IB_ALIGN_LOG2_SHADER;
         f->kinds |= KIND(ADRENO_IB_RELOC_PACKAGE);
         return 1;
-    case A8XX_REG_SP_PS_SAMPLER_BASE: case A8XX_REG_SP_CS_SAMPLER_BASE:
+    case IB_REG(SP_PS_SAMPLER_BASE): case IB_REG(SP_CS_SAMPLER_BASE):
         f->align = ADRENO_IB_ALIGN_LOG2_SAMPLER;
         f->kinds = KIND(ADRENO_IB_RELOC_PACKAGE);
         return 1;
-    case A8XX_REG_SP_PS_TEXMEMOBJ_BASE: case A8XX_REG_SP_CS_TEXMEMOBJ_BASE:
+    case IB_REG(SP_PS_TEXMEMOBJ_BASE): case IB_REG(SP_CS_TEXMEMOBJ_BASE):
         f->kinds = KIND(ADRENO_IB_RELOC_PACKAGE);
         *textures = 1;
         return 1;
-    case A8XX_REG_SP_CS_UAV_BASE:
+    case IB_REG(SP_CS_UAV_BASE):
         f->kinds = KIND(ADRENO_IB_RELOC_PACKAGE);
         *textures = 2;                 /* descriptor table is read; image bases inside it require WRITE */
         return 1;
-    case A8XX_REG_SP_GFX_BINDLESS_BASE_DESCRIPTOR:
-        f->lo_address = (uint32_t)A8XX_REG_SP_GFX_BINDLESS_BASE_DESCRIPTOR__ADDR__MASK;
-        f->lo_other = (uint32_t)A8XX_REG_SP_GFX_BINDLESS_BASE_DESCRIPTOR__DESC_SIZE__MASK;
+    case IB_REG(SP_GFX_BINDLESS_BASE_DESCRIPTOR):
+        f->lo_address = (uint32_t)IB_REG(SP_GFX_BINDLESS_BASE_DESCRIPTOR__ADDR__MASK);
+        f->lo_other = (uint32_t)IB_REG(SP_GFX_BINDLESS_BASE_DESCRIPTOR__DESC_SIZE__MASK);
         f->kinds = KIND(ADRENO_IB_RELOC_ZERO);      /* empty sets: descriptors elsewhere would be unchecked */
         return 1;
-    case A8XX_REG_TPL1_GFX_BORDER_COLOR_BASE: case A8XX_REG_TPL1_CS_BORDER_COLOR_BASE:
+    case IB_REG(TPL1_GFX_BORDER_COLOR_BASE): case IB_REG(TPL1_CS_BORDER_COLOR_BASE):
         f->kinds = KIND(ADRENO_IB_RELOC_ZERO) | KIND(ADRENO_IB_RELOC_PACKAGE);
         return 1;
     }
     return 0;
 }
 
-static const struct a8xx_reg_info *address_row(const struct adreno_ib_tables *t, uint32_t reg, uint32_t *half)
+static const adreno_ib_reg_info_t *address_row(const struct adreno_ib_tables *t, uint32_t reg, uint32_t *half)
 {
     for (uint32_t n = 0; n < t->address_rows; n++) {
-        const struct a8xx_reg_info *r = &a8xx_ib_regs[t->address_row[n]];
-        if (reg < r->offset) continue;
-        uint32_t delta = reg - r->offset, stride = r->count > 1 ? r->stride : 2;
+        const adreno_ib_reg_info_t *r = &IB_REGS_TABLE[t->address_row[n]];
+        uint32_t base = r->offset;
+        if (reg < base) continue;
+        uint32_t delta = reg - base, stride = r->count > 1 ? r->stride : 2;
         if (delta / stride < r->count && delta % stride < 2) {
             *half = delta % stride;
             return r;
@@ -108,39 +109,43 @@ int adreno_ib_tables_init(struct adreno_ib_tables *t)
     for (uint32_t i = 0; i < ADRENO_IB_REG_LIMIT / 64; i++) t->allowed[i] = t->address[i] = 0;
     t->address_rows = t->allowed_offsets = 0;
     uint32_t known = 0;
-    for (uint32_t row = 0; row < A8XX_REGS_IB_COUNT; row++) {
-        const struct a8xx_reg_info *r = &a8xx_ib_regs[row];
+    for (uint32_t row = 0; row < IB_REGS_COUNT; row++) {
+        const adreno_ib_reg_info_t *r = &IB_REGS_TABLE[row];
         uint32_t halves = r->bits == 64 ? 2 : 1;
+        uint32_t base = r->offset;
         if (!r->count || (r->bits != 32 && r->bits != 64) || (r->count > 1 && r->stride < halves))
             return ADRENO_IB_E_FORMAT;
-        if (r->flags & A8XX_REG_FLAG_ADDRESS) {
+        if (r->flags & IB_REG_FLAG_ADDRESS) {
             struct field f;
             int textures;
             if (r->bits != 64 || t->address_rows >= ADRENO_IB_ADDRESS_ROWS || !register_field(r->offset, &f, &textures))
                 return ADRENO_IB_E_FORMAT;
             /* Every register Mesa marks GPU-written needs WRITE here, except the documented flag-buffer case. */
-            if (!!(r->flags & A8XX_REG_FLAG_WADDRESS) != (f.write || r->offset == A8XX_REG_RB_COLOR_FLAG_BUFFER_ADDR))
+            if (!!(r->flags & IB_REG_FLAG_WADDRESS) != (f.write || r->offset == IB_REG(RB_COLOR_FLAG_BUFFER_ADDR)))
                 return ADRENO_IB_E_FORMAT;
             t->address_row[t->address_rows++] = (uint16_t)row;
         }
         for (uint32_t i = 0; i < r->count; i++)
             for (uint32_t h = 0; h < halves; h++) {
-                uint64_t offset = r->offset + (uint64_t)i * r->stride + h;
+                uint64_t offset = base + (uint64_t)i * r->stride + h;
                 if (offset >= ADRENO_IB_REG_LIMIT) return ADRENO_IB_E_FORMAT;
                 if (!bit_get(t->allowed, offset)) { bit_set(t->allowed, offset); known++; }
-                if (r->flags & A8XX_REG_FLAG_ADDRESS) bit_set(t->address, offset);
+                if (r->flags & IB_REG_FLAG_ADDRESS) bit_set(t->address, offset);
             }
     }
-    if (known != ADRENO_IB_KNOWN_OFFSETS) return ADRENO_IB_E_FORMAT;   /* the two generators no longer agree */
+    if (known != ADRENO_IB_FIREWALL_KNOWN_OFFSETS) return ADRENO_IB_E_FORMAT;   /* the two generators no longer agree */
     uint32_t removed = 0;
-    for (uint32_t p = 0; p < ADRENO_IB_PROTECT_COUNT; p++) {
-        uint64_t first = ADRENO_IB_PROTECT_REG(adreno_ib_protect[p]);
-        uint64_t last = first + ADRENO_IB_PROTECT_LEN(adreno_ib_protect[p]);
-        if (ADRENO_IB_PROTECT_LAST_SPAN_INF && p + 1 == ADRENO_IB_PROTECT_COUNT) last = ADRENO_IB_REG_LIMIT - 1;
+    for (uint32_t p = 0; p < ADRENO_IB_FIREWALL_PROTECT_COUNT; p++) {
+        uint32_t word = ADRENO_IB_FIREWALL_PROTECT[p];
+        if (!word) continue;   /* unused slot (a7xx leaves slots 45..46 zero; a6xx_gpu.c skips them) */
+        uint64_t first = ADRENO_IB_FIREWALL_PROTECT_REG(word);
+        uint64_t last = first + ADRENO_IB_FIREWALL_PROTECT_LEN(word);
+        if (ADRENO_IB_FIREWALL_PROTECT_LAST_SPAN_INF && p + 1 == ADRENO_IB_FIREWALL_PROTECT_COUNT)
+            last = ADRENO_IB_REG_LIMIT - 1;
         for (uint64_t o = first; o <= last && o < ADRENO_IB_REG_LIMIT; o++)
             if (bit_get(t->allowed, o)) { bit_clear(t->allowed, o); removed++; }
     }
-    if (removed != ADRENO_IB_KNOWN_PROTECTED) return ADRENO_IB_E_FORMAT;
+    if (removed != ADRENO_IB_FIREWALL_KNOWN_PROTECTED) return ADRENO_IB_E_FORMAT;
     t->allowed_offsets = known - removed;
     return 0;
 }

@@ -237,7 +237,9 @@ enum sptm_result sptm_mac_update_disjoint(const struct sptm_memory *m,
     return apply_updates(m,w,count,previous,scratch);
 }
 
-enum sptm_result sptm_mac_update_region(const struct sptm_memory *m,
+#if SNAP_FINE_HW_TABLES
+__attribute__((noinline))
+enum sptm_result sptm_mac_update_region_prepare(const struct sptm_memory *m,
     const struct sptm_update_backend *b,struct sptm_update_workspace *w,
     uint64_t root,uint64_t va,uint64_t count,uint64_t templates,
     uint64_t options,uint64_t scratch)
@@ -276,7 +278,55 @@ enum sptm_result sptm_mac_update_region(const struct sptm_memory *m,
                 if (e->shadow[a]==prior->shadow[z]) return SPTM_SHADOW_FAILED;
         }
     }
+    return sptm_refs_validate(m);
+}
+#endif
+enum sptm_result sptm_mac_update_region(const struct sptm_memory *m,
+    const struct sptm_update_backend *b,struct sptm_update_workspace *w,
+    uint64_t root,uint64_t va,uint64_t count,uint64_t templates,
+    uint64_t options,uint64_t scratch)
+{
+#if SNAP_FINE_HW_TABLES
+    enum sptm_result pr=sptm_mac_update_region_prepare(m,b,w,root,va,count,templates,options,scratch);
+    if (pr) return pr;
+    return apply_updates(m,w,count,m->map(m->ctx,scratch,count*8),scratch);
+#else
+    if (!m || !m->map || !m->publish || !m->refs || !sptm_boot_memory_valid(m) || !b || !b->map_shadow || !w ||
+        (b->kernel_root&0x3fff) || (b->shadow_root&0xfff) ||
+        m->alloc_low>=m->alloc_high || m->frame_low>m->alloc_low ||
+        m->frame_high<m->alloc_high || (m->frame_map_pa&15)) return SPTM_BAD_CONFIG;
+    if (!count || count>64 || root!=b->kernel_root || va<0xffff800000000000UL ||
+        (va&0x3fff) || (templates&7) || (scratch&7) ||
+        count-1>(UINT64_MAX-va)/0x4000 ||
+        (va>>25)!=((va+(count-1)*0x4000)>>25) ||
+        templates>UINT64_MAX-count*8 || scratch>UINT64_MAX-count*8 ||
+        overlaps(templates,count*8,scratch,count*8)) return SPTM_BAD_ADDRESS;
+    if (!sptm_update_options_valid(options)) return SPTM_UNSUPPORTED_OPTIONS;
+    uint64_t map_size=((m->frame_high-m->frame_low)>>14)*16;
+    if (map_size>UINT64_MAX-m->frame_map_pa ||
+        overlaps(m->frame_map_pa,map_size,scratch,count*8)) return SPTM_BAD_CONFIG;
+    volatile uint8_t *input=m->map(m->ctx,templates,count*8);
+    volatile uint8_t *previous=m->map(m->ctx,scratch,count*8);
+    if (!input || !previous) return SPTM_MEMORY_UNAVAILABLE;
+    sptm_refs_begin(m->refs);
+    for (uint64_t n=0;n<count;n++) {
+        struct sptm_update_entry *e=&w->entries[n];
+        enum sptm_result r=guest_slot(m,root,va+n*0x4000,scratch,count*8,e);
+        if (r) return r;
+        if (!e->guest) return SPTM_TABLE_MISSING;
+        if ((e->old&3)!=3) continue;
+        r=update_entry(m,b,va+n*0x4000,get64(input+n*8),options,e);
+        if (r) return r;
+        for (uint64_t j=0;j<n;j++) {
+            struct sptm_update_entry *prior=&w->entries[j];
+            if ((prior->old&3)!=3) continue;
+            if (e->guest==prior->guest) return SPTM_BAD_TABLE;
+            for (unsigned a=0;a<4;a++) for (unsigned z=0;z<4;z++)
+                if (e->shadow[a]==prior->shadow[z]) return SPTM_SHADOW_FAILED;
+        }
+    }
     return apply_updates(m,w,count,previous,scratch);
+#endif
 }
 
 uint64_t sptm_update_result(const struct sptm_update_workspace *w,

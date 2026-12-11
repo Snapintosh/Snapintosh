@@ -42,6 +42,16 @@
 #if SNAP_FINE_SWITCH && !SNAP_FINE_LOCKS
 #error "SNAP_FINE_SWITCH requires SNAP_FINE_LOCKS"
 #endif
+/* SNAP_SAME_ROOT_FAST: a converted switch to the already-installed root
+ * skips TTBR/state installation only when UPERM, PPERM, UMPRR and PMPRR
+ * exactly match that root's reset tuple. Any mutable permission bit keeps the
+ * original install path. Opt-in so A16 and prior SP11 runs stay unchanged. */
+#ifndef SNAP_SAME_ROOT_FAST
+#define SNAP_SAME_ROOT_FAST 0
+#endif
+#if SNAP_SAME_ROOT_FAST && !SNAP_FINE_SWITCH
+#error "SNAP_SAME_ROOT_FAST requires SNAP_FINE_SWITCH"
+#endif
 /* SNAP_FINE_HW (docs/FINE-HW-WALK-20261019.md) converts MAP_PAGE and
  * UNMAP_REGION on hardware-walk roots (SNAP_USER_HW_WALK) and requires
  * SNAP_FINE_LOCKS; probes/xnuboot.c also asserts SNAP_USER_HW_WALK. */
@@ -136,6 +146,35 @@
 #endif
 #if (SNAP_SPTM_FINE_RETYPE || SNAP_SPTM_FINE_KERNEL) && !SNAP_SPTM_FINE
 #error "SNAP_SPTM_FINE_RETYPE and SNAP_SPTM_FINE_KERNEL require SNAP_SPTM_FINE"
+#endif
+
+/* Opt-in extensions for 4 KiB hardware-walk user roots (SNAP_USER_HW_WALK) and
+ * extended RETYPE transitions, each default 0 so baseline builds stay identical:
+ *   SNAP_FINE_SHARED_HW   4K SHARED_ROOT_TABLE MAP_PAGE, UNMAP_REGION and
+ *                         UPDATE_REGION under the shared root's stripe lock
+ *                         when user_roots.cache has no active shadow entries;
+ *   SNAP_FINE_RETYPE_EXT  DEFAULT <-> USER_TPRO/USER_EXEC/USER_JIT RETYPE under
+ *                         KL < frame_lock < aux (declines if any aperture L3
+ *                         shadow table is copied by a kernel view);
+ *   SNAP_FINE_HW_TABLES   4K USER_ROOT_TABLE MAP_TABLE, UNMAP_TABLE and
+ *                         NEST_REGION when uncached and without TPRO copies. */
+#ifndef SNAP_FINE_SHARED_HW
+#define SNAP_FINE_SHARED_HW 0
+#endif
+#if SNAP_FINE_SHARED_HW && (!SNAP_SPTM_FINE || !SNAP_FINE_HW || !SNAP_USER_HW_WALK)
+#error "SNAP_FINE_SHARED_HW requires SNAP_SPTM_FINE, SNAP_FINE_HW and SNAP_USER_HW_WALK"
+#endif
+#ifndef SNAP_FINE_RETYPE_EXT
+#define SNAP_FINE_RETYPE_EXT 0
+#endif
+#if SNAP_FINE_RETYPE_EXT && (!SNAP_SPTM_FINE_RETYPE || !SNAP_SPTM_FINE_KERNEL)
+#error "SNAP_FINE_RETYPE_EXT requires SNAP_SPTM_FINE_RETYPE and SNAP_SPTM_FINE_KERNEL"
+#endif
+#ifndef SNAP_FINE_HW_TABLES
+#define SNAP_FINE_HW_TABLES 0
+#endif
+#if SNAP_FINE_HW_TABLES && (!SNAP_SPTM_FINE || !SNAP_SPTM_FINE_RETYPE || !SNAP_FINE_HW || !SNAP_USER_HW_WALK)
+#error "SNAP_FINE_HW_TABLES requires SNAP_SPTM_FINE, SNAP_SPTM_FINE_RETYPE, SNAP_FINE_HW and SNAP_USER_HW_WALK"
 #endif
 
 /* SNAP_ANS_CONVERTED (opt-in, default 0; agents/nvme-async/FAILURE-MODES.md, compat/ans.h): the virtual ANS2's

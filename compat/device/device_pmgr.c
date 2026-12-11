@@ -194,6 +194,24 @@ static int aes_binding(const struct device_model *models,unsigned count,
                        unsigned *pmgr,unsigned *engine)
 {
     if (!models || count>DEVICE_MODEL_MAX) return 0;
+#if defined(SNAP_T6041) && SNAP_T6041
+    unsigned t6_found=0;
+    for (unsigned i=0;i<count;i++) {
+        const struct device_model *m=&models[i];
+        if (m->kind==DEVICE_PMGR_T6041_PS_V1 && m->config[0]==0 && valid(m)) {
+            t6_found|=1;*pmgr=i;
+        }
+        if (m->kind==DEVICE_AES_SOFTWARE_V1 && m->base==0x42900c000UL && valid(m)) {
+            t6_found|=2;*engine=i;
+        }
+        if (m->kind==DEVICE_DART_T8110_V1 && m->base==0x429060000UL && valid(m) &&
+            m->config[1]==DEVICE_DART_SIO_BOOT_V1 && m->config[2]==0x633 &&
+            m->config[4]==(1U<<21)) {
+            t6_found|=4;
+        }
+    }
+    if (t6_found==7) return 1;
+#endif
     unsigned found=0;
     for (unsigned i=0;i<count;i++) {
         const struct device_model *m=&models[i];
@@ -222,6 +240,9 @@ enum device_result device_aes_powered(const struct device_model *models,
     unsigned pmgr=0,engine=0;
     if (!states || index>=count || !aes_binding(models,count,&pmgr,&engine) || index!=engine)
         return DEVICE_BAD_CONFIG;
+#if defined(SNAP_T6041) && SNAP_T6041
+    if (models[pmgr].kind==DEVICE_PMGR_T6041_PS_V1) return DEVICE_OK;
+#endif
     return (states[pmgr].pmgr_aes&~0x300U)==15 ? DEVICE_OK : DEVICE_BAD_VALUE;
 }
 
@@ -274,6 +295,24 @@ static int sep_dart_model(const struct device_model *m)
 static int sep_binding(const struct device_model *models, unsigned count,
                        unsigned *pmgr, unsigned *pmp, unsigned *dart)
 {
+#if defined(SNAP_T6041) && SNAP_T6041
+    unsigned t6_found=0;
+    for (unsigned i=0;i<count;i++) {
+        const struct device_model *m=&models[i];
+        if (m->kind==DEVICE_PMGR_T6041_PS_V1 && m->config[0]==0 && valid(m)) {
+            t6_found|=1; *pmgr=i;
+        }
+        if (m->kind==DEVICE_PTD_PMP_ACTIVE_V1 && m->base==0x5003c0000UL && valid(m)) {
+            t6_found|=2; *pmp=i;
+        }
+        if (m->kind==DEVICE_DART_T8110_V1 && m->base==0x404c80000UL && valid(m) &&
+            m->config[1]==DEVICE_DART_SEP_BOOT_V1 && m->config[2]==676 &&
+            m->config[4]==(1U<<20)) {
+            t6_found|=4; *dart=i;
+        }
+    }
+    if (t6_found==7) return 1;
+#endif
     unsigned found=0;
     for (unsigned i=0;i<count;i++) {
         const struct device_model *m=&models[i];
@@ -671,6 +710,18 @@ static enum device_result acc_boot_access(const struct device_model *models,
         slot=(unsigned)(offset-0x18)/16;
     if (offset!=0xf8 && slot==10) return DEVICE_UNKNOWN_REGISTER;
     struct device_state *s=&states[index];
+#if defined(SNAP_T6041) && SNAP_T6041
+    if (!write || s->acc_boot_policy>1 || (s->acc_selector_written&~0x3ffUL))
+        return DEVICE_BAD_VALUE;
+    if (slot==10) {
+        if (*value!=1) return DEVICE_BAD_VALUE;
+        s->acc_boot_policy=1;
+    } else {
+        s->acc_selectors[slot]=*value;
+        s->acc_selector_written|=1UL<<slot;
+    }
+    return DEVICE_OK;
+#endif
     if (!write || s->acc_boot_policy>1 || (s->acc_selector_written&~0x3ffUL) ||
         (!s->acc_boot_policy && s->acc_selector_written) ||
         (slot==10 ? *value!=1 :
@@ -680,7 +731,12 @@ static enum device_result acc_boot_access(const struct device_model *models,
         if ((s->acc_selectors[i] && s->acc_selectors[i]!=selectors[i]) ||
             (!(s->acc_selector_written&(1UL<<i)) && s->acc_selectors[i]))
             return DEVICE_BAD_VALUE;
-    unsigned cluster=(unsigned)m->config[0], cores=cluster ? 2 : 4;
+    unsigned cluster=(unsigned)m->config[0];
+#if defined(SNAP_T6041) && SNAP_T6041
+    unsigned cores=4;
+#else
+    unsigned cores=cluster ? 2 : 4;
+#endif
     uint64_t base=0x210000000UL+cluster*0x1000000UL;
     if (m->base!=base+0xe44000) return DEVICE_BAD_CONFIG;
     for (unsigned i=0;i<count;i++)

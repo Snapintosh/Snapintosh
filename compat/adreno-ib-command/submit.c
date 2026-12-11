@@ -202,7 +202,7 @@ int adreno_ib_probe(struct adreno_ib_work *w, uint64_t *package_gpu, uint64_t *i
                                   ADRENO_IB_COMMAND_VERSION, 0, 1, 0, 0, 0, {0, 0}};
     stage_fields(w, &c);
     for (uint64_t i = 0; i < w->package_bytes; i++) w->package[i] = 0;
-    wr32(w->package, a8xx_pkt7_hdr(A8XX_E_CP_NOP, 0));
+    wr32(w->package, ib_pkt7_hdr(IB_E(CP_NOP), 0));
     w->targets[0] = 0;
     int e = adreno_ib_validate(w);
     if (e) return e;

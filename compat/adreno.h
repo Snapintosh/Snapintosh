@@ -51,8 +51,46 @@ enum {
     ADRENO_CX_MISC, ADRENO_SMMU, ADRENO_HOLE
 };
 
+#if SNAP_ADRENO_A7XX
+/* Adreno X1-85 (a7xx / gen70500, chip_id 0x43050c01, X1E80100 "Hamoa").
+ * Verified against Linux/Mesa a6xx.xml, a6xx_gmu.xml, gpucc-x1e80100.c and
+ * OBSERVED live on SP11 in Boots 40-41 (E2-E7). GPU register x sits at 0x03d00000 + 4x. */
+#define ADRENO_CHIP_ID                      0x43050c01U
+#define ADRENO_RBBM_GBIF_CLIENT_QOS_CNTL    0x03d00044UL  /* A7XX RBBM_GBIF_CLIENT_QOS_CNTL 0x011 */
+#define ADRENO_RBBM_GBIF_HALT               0x03d00058UL  /* A7XX RBBM_GBIF_HALT 0x016 */
+#define ADRENO_RBBM_GBIF_HALT_ACK           0x03d0005cUL  /* A7XX RBBM_GBIF_HALT_ACK 0x017 */
+#define ADRENO_RBBM_INTERFACE_HANG_INT_CNTL 0x03d0007cUL  /* A7XX RBBM_INTERFACE_HANG_INT_CNTL 0x01f */
+#define ADRENO_RBBM_INT_0_MASK              0x03d000e0UL  /* A7XX RBBM_INT_0_MASK 0x038 */
+#define ADRENO_RBBM_INT_0_STATUS            0x03d00804UL  /* A7XX RBBM_INT_0_STATUS 0x201 */
+#define ADRENO_RBBM_STATUS                  0x03d00840UL  /* A7XX RBBM_STATUS 0x210 */
+#define ADRENO_RBBM_PERFCTR_CNTL            0x03d01400UL  /* A7XX RBBM_PERFCTR_CNTL 0x500 */
+#define ADRENO_RBBM_SECVID_TRUST_CNTL       0x03d3d000UL  /* A7XX RBBM_SECVID_TRUST_CNTL 0xf400 */
+#define ADRENO_RBBM_SECVID_TSB_TRUSTED_BASE 0x03d3e000UL  /* A7XX RBBM_SECVID_TSB_TRUSTED_BASE 0xf800 */
+#define ADRENO_RBBM_SECVID_TSB_TRUSTED_SIZE 0x03d3e008UL  /* A7XX RBBM_SECVID_TSB_TRUSTED_SIZE 0xf802 */
+#define ADRENO_RBBM_SECVID_TSB_CNTL         0x03d3e00cUL  /* A7XX RBBM_SECVID_TSB_CNTL 0xf803 */
+#define ADRENO_CP_RB_BASE                   0x03d02000UL  /* A7XX CP_RB_BASE 0x800 */
+#define ADRENO_CP_RB_CNTL                   0x03d02008UL  /* A7XX CP_RB_CNTL 0x802: BUFSZ [5:0] = log2(ring bytes / 8) */
+#define ADRENO_CP_RB_CNTL_BUFSZ             0x3fU
+#define ADRENO_CP_RB_RPTR_ADDR              0x03d02010UL  /* A7XX CP_RB_RPTR_ADDR 0x804 */
+#define ADRENO_CP_RB_RPTR                   0x03d02018UL  /* A7XX CP_RB_RPTR 0x806 */
+#define ADRENO_CP_RB_WPTR                   0x03d0201cUL  /* A7XX CP_RB_WPTR 0x807 */
+#define ADRENO_CP_SQE_CNTL                  0x03d02020UL  /* A7XX CP_SQE_CNTL 0x808 */
+#define ADRENO_CP_HW_FAULT                  0x03d02084UL  /* A7XX CP_HW_FAULT 0x821 */
+#define ADRENO_CP_INTERRUPT_STATUS          0x03d0208cUL  /* A7XX CP_INTERRUPT_STATUS 0x823 */
+#define ADRENO_CP_INTERRUPT_STATUS_GLOBAL   ADRENO_CP_INTERRUPT_STATUS
+#define ADRENO_CP_SQE_INSTR_BASE            0x03d020c0UL  /* A7XX CP_SQE_INSTR_BASE 0x830 */
+#define ADRENO_CP_APRIV_CNTL                0x03d02110UL  /* A7XX CP_APRIV_CNTL 0x844 */
+#define ADRENO_CP_PROTECT_CNTL              0x03d0213cUL  /* A7XX CP_PROTECT_CNTL 0x84f */
+#define ADRENO_CP_PROTECT_BASE              0x03d02140UL  /* A7XX CP_PROTECT(0) 0x850 */
+#define ADRENO_GMU_PWR_CLK_STATUS           0x03d7e340UL  /* A7XX GMU_SPTPRAC_PWR_CLK_STATUS 0x1f8d0, bits 0/1 */
+#define ADRENO_GMU_HFI_CTRL_STATUS          0x03d7e600UL  /* A7XX GMU_HFI_CTRL_STATUS 0x1f980, bit 0 HFI ready */
+#define ADRENO_GMU_AHB_FENCE_STATUS         0x03d8ec4cUL  /* A7XX GMU_AHB_FENCE_STATUS 0x23b13, bit 0 WRITEDROPPED */
+#define ADRENO_CX_CFG_GDSCR                 0x03d9953cUL  /* X1E80100 GPU_CC_CX_GDSC gds_hw_ctrl (0x953c) */
+#define ADRENO_CX_ON_MASK                   (1u << 31)    /* PWR_ON_MASK (gdsc.c; Boot 40: 0x0000dff4 -> 0xb8889fe0) */
+#else
 /* Registers the monitor reads or writes: absolute PAs. GPU dwords from the
  * freedreno XML via q1n1 tools/adreno_x2.py (register x at 0x03d00000 + 4x). */
+#define ADRENO_CHIP_ID             0x44070041U
 #define ADRENO_RBBM_GBIF_HALT      0x03d00028UL  /* A8XX_RBBM_GBIF_HALT 0x00a */
 #define ADRENO_RBBM_GBIF_HALT_ACK  0x03d0002cUL  /* 0x00b */
 #define ADRENO_RBBM_STATUS         0x03d00048UL  /* 0x012 */
@@ -66,6 +104,8 @@ enum {
 #define ADRENO_GMU_PWR_CLK_STATUS  0x03d7dfa0UL  /* bits 0/1: GX GDSC off / clock off */
 #define ADRENO_GMU_AHB_FENCE_STATUS 0x03d8ec4cUL /* 0x23b13, bit 0 WRITEDROPPED */
 #define ADRENO_CX_CFG_GDSCR        0x03d99084UL  /* GPU_CC_CX_CFG_GDSCR bit 16 POWER_UP_COMPLETE */
+#define ADRENO_CX_ON_MASK          (1u << 16)
+#endif
 #define ADRENO_SMMU_PA             0x03da0000UL
 #define ADRENO_SMMU_SGFSR          (ADRENO_SMMU_PA + 0x48)
 #define ADRENO_SMMU_CBFRSYNRA0     (ADRENO_SMMU_PA + 0x1400)

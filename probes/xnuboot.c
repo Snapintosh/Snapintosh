@@ -57,7 +57,10 @@
 #include "xnuboot/feature_flags.c"
 #include "../compat/device.h"
 #include "../compat/mmio.h"
-
+#if SNAP_PLATFORM_SP11
+#include "../compat/board-info.h"
+#include "../compat/sp11-timer-guard.h"
+#endif
 /* What the host puts in memory for us. Laid out by probes/xnuboot.py; the two
  * sides are checked against each other by the size assertion below. */
 #include "../compat/sptm.h"
@@ -586,6 +589,35 @@ _Static_assert(SNAP_FAST_VCPU_TRAPS && SNAP_ROOT_CACHE_WIDE,
 #if SNAP_BOOT_RELOCATE
 #include "../compat/boot-relocate.h"
 #endif
+/* The SP11 M1 profile's opt-in CPU-start acknowledge (compat/cpu-start-ack.h, docs/SP11-MONITOR-PROFILE.md section 10): a 32-bit store to the PMGR CPU-start
+ * block is taken and ignored when no secondary is configured. EXPERIMENTAL diagnostic, not a model of the hardware. Off, the code is absent. */
+#ifndef SNAP_SP11_CPU_START_ACK
+#define SNAP_SP11_CPU_START_ACK 0
+#endif
+#if SNAP_SP11_CPU_START_ACK
+#if !SNAP_PLATFORM_SP11
+#error "SNAP_SP11_CPU_START_ACK is a diagnostic of the Surface Pro 11 M1 profile: build with SNAP_PLATFORM_SP11"
+#endif
+#if SNAP_BOOT_RELOCATE
+#error "SNAP_SP11_CPU_START_ACK and SNAP_BOOT_RELOCATE both want the PMGR CPU-start block: the release path owns it when a secondary can run"
+#endif
+#include "../compat/cpu-start-ack.h"
+#endif
+/* The opt-in monitor evidence ring (compat/evidence-ring.h, docs/SP11-EVIDENCE-RING.md): a bounded record of the guest's PC, the monitor's counters and the last modelled SEP
+ * and AIC accesses, written while the guest runs into the last 64 KiB of the work area, for a run that ends without a report. EXPERIMENTAL, hardware NOT RUN. Off, the code is
+ * absent. Its report-window block follows the CPU-start acknowledge's, so the two gates are built together. */
+#ifndef SNAP_EVIDENCE_RING
+#define SNAP_EVIDENCE_RING 0
+#endif
+#if SNAP_EVIDENCE_RING
+#if !SNAP_PLATFORM_SP11 || !SNAP_SP11_CPU_START_ACK
+#error "SNAP_EVIDENCE_RING is a diagnostic of the Surface Pro 11 M1 profile with the CPU-start acknowledge: build with SNAP_PLATFORM_SP11 and SNAP_SP11_CPU_START_ACK"
+#endif
+#if SNAP_FAST_TIMER_IRQ_CPU0
+#error "SNAP_EVIDENCE_RING samples in vCPU 0's locked timer tick: SNAP_FAST_TIMER_IRQ_CPU0 lets that tick skip the lock"
+#endif
+#include "../compat/evidence-ring.h"
+#endif
 /* ADRENO_GUEST_UNMAP also subtracts the leaves it clears from XNU's IOMMU
  * table count, as t8110dart_unmap would (compat/dart-wiredcnt.h): the kext's
  * unwire/rewire otherwise overflows it (installed-fresh-20261017-v29). */
@@ -905,6 +937,7 @@ _Static_assert(FAST_EXIT_CLASSES==FAST_TRAP_CLASSES-1+FAST_CROSS_CLASSES &&
 #include "xnuboot/ans_glue.c"
 #include "xnuboot/sptm_retype.c"
 #include "xnuboot/telemetry.c"
+#include "xnuboot/evidence.c"
 #include "xnuboot/stage2.c"
 #include "xnuboot/setup.c"
 #include "xnuboot/clock_timer.c"

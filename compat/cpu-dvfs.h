@@ -71,7 +71,12 @@
 #define CPU_DVFS_ABI 2u
 #define CPU_DVFS_DOMAINS 3u
 #define CPU_DVFS_LEVELS 22u
+#if defined(SNAP_PLATFORM_SP11) && SNAP_PLATFORM_SP11
+#include "cpu.h"
+#define CPU_DVFS_SLOTS GUEST_CPU_COUNT
+#else
 #define CPU_DVFS_SLOTS 6u
+#endif
 #define CPU_DVFS_WINDOW_MS 20u
 #define CPU_DVFS_DOWN_WINDOWS 5u
 #define CPU_DVFS_MIN_SAMPLES 5u
@@ -84,6 +89,31 @@
 #define CPU_DVFS_REPROBE_WINDOWS 250u  /* 5 s between re-asks of the ceiling above a firmware cap */
 #define CPU_DVFS_REPROBES 12u
 #define CPU_DVFS_MEASURE_WINDOWS 50u   /* io->khz once a second */
+#if defined(SNAP_PLATFORM_SP11) && SNAP_PLATFORM_SP11
+/* Surface Pro 11 (9.3 mm OLED tablet, ~15 W sustained chassis cooling):
+ * SAM EC fan climbs ~450 RPM/C once board thermistor I_RTS4 crosses ~45 C (TSENS ~60+ C).
+ * Start gently clamping at 58 C (floor at 72 C, 2 C hysteresis) and bound simultaneous
+ * multi-cluster turbo so 12-core storms stay inside ~15 W while 1-cluster interactive bursts
+ * keep full 3.42 GHz (OPP 12). */
+#ifndef DVFS_WARM_MC
+#define DVFS_WARM_MC 58000
+#endif
+#ifndef DVFS_HOT_MC
+#define DVFS_HOT_MC 72000
+#endif
+#ifndef DVFS_HYST_MC
+#define DVFS_HYST_MC 2000
+#endif
+#ifndef CPU_DVFS_SP11_ACTIVE_PCT
+#define CPU_DVFS_SP11_ACTIVE_PCT 40u
+#endif
+#ifndef CPU_DVFS_SP11_CAP_2CLUSTER
+#define CPU_DVFS_SP11_CAP_2CLUSTER 8u  /* 2,515.2 MHz when 2 clusters are simultaneously busy */
+#endif
+#ifndef CPU_DVFS_SP11_CAP_3CLUSTER
+#define CPU_DVFS_SP11_CAP_3CLUSTER 6u  /* 1,920.0 MHz when all 3 clusters (12 cores) are busy */
+#endif
+#else
 #ifndef DVFS_WARM_MC
 #define DVFS_WARM_MC 75000
 #endif
@@ -92,6 +122,7 @@
 #endif
 #ifndef DVFS_HYST_MC
 #define DVFS_HYST_MC 3000
+#endif
 #endif
 _Static_assert(DVFS_WARM_MC < DVFS_HOT_MC && DVFS_HOT_MC < 95000, "clamp below the thermal guard's stop");
 _Static_assert(CPU_DVFS_VERIFY_RETRY < CPU_DVFS_REFUSE_WINDOWS && CPU_DVFS_REFUSE_WINDOWS < CPU_DVFS_VERIFY_LATCH,
@@ -117,6 +148,23 @@ struct cpu_dvfs_domain_desc {
     uint32_t khz[CPU_DVFS_LEVELS];             /* PERF_DESCRIBE_LEVELS (gen1-query-2.json) */
 };
 
+#if defined(SNAP_PLATFORM_SP11) && SNAP_PLATFORM_SP11
+/* Verified on SP11 X1E80100 (Hamoa) via CPUCP SCMI PERF v4.0 (0x18b4e000 / 0x18830104):
+ * doorbell-free 32-bit fastchannels (attr=0x0) for NCC0/NCC1/NCC2, sustained OPP 12 = 3417.6 MHz,
+ * floor OPP 1 = 806.4 MHz. OPP 0 is formally 710.4 MHz but reserved out of policy because
+ * SP11 CPUCP leaves LEVEL_GET reset at 0 until the first standard PERF_LEVEL_SET. */
+static const struct cpu_dvfs_domain_desc CPU_DVFS_DOMAIN[CPU_DVFS_DOMAINS] = {
+    {0x18830154u, 0u, 0x17430118u, 0u, 0u, 13u, 12u, 1u,
+     {710400, 806400, 998400, 1190400, 1440000, 1670400, 1920000, 2188800, 2515200, 2707200,
+      2976000, 3206400, 3417600, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+    {0x1883015cu, 0u, 0x17430120u, 0u, 0u, 16u, 12u, 1u,
+     {710400, 806400, 998400, 1190400, 1440000, 1670400, 1920000, 2188800, 2515200, 2707200,
+      2976000, 3206400, 3417600, 3417600, 3417600, 4012800, 0, 0, 0, 0, 0, 0}},
+    {0x18830164u, 0u, 0x17430128u, 0u, 0u, 16u, 12u, 1u,
+     {710400, 806400, 998400, 1190400, 1440000, 1670400, 1920000, 2188800, 2515200, 2707200,
+      2976000, 3206400, 3417600, 3417600, 3417600, 4012800, 0, 0, 0, 0, 0, 0}},
+};
+#else
 static const struct cpu_dvfs_domain_desc CPU_DVFS_DOMAIN[CPU_DVFS_DOMAINS] = {
     {0x19980118u, 0x1998011cu, 0x17610148u, 0x17610160u, 0xfu, 21u, 20u, 16u,
      {355200, 902400, 1056000, 1209600, 1363200, 1516800, 1651200, 1785600, 1939200, 2073600, 2208000,
@@ -128,6 +176,7 @@ static const struct cpu_dvfs_domain_desc CPU_DVFS_DOMAIN[CPU_DVFS_DOMAINS] = {
      {355200, 883200, 1132800, 1382400, 1593600, 1785600, 1996800, 2188800, 2400000, 2611200, 2822400,
       3033600, 3225600, 3436800, 3628800, 3801600, 3955200, 4128000, 4281600, 4454400, 4800000, 5011200}},
 };
+#endif
 _Static_assert(SNAP_CPU_DVFS_CEILING >= 0 && SNAP_CPU_DVFS_CEILING < 22, "ceiling is a level index");
 _Static_assert(SNAP_CPU_DVFS_FLOOR >= 0 && SNAP_CPU_DVFS_FLOOR < 22, "floor is a level index");
 
@@ -191,6 +240,7 @@ _Static_assert(sizeof(struct cpu_dvfs_domain) % 8 == 0, "domain is whole words")
 
 static inline int cpu_dvfs_write_allowed(uint64_t pa)
 {
+    if (!pa) return 0;
     for (unsigned d = 0; d < CPU_DVFS_DOMAINS; d++)
         if (pa == CPU_DVFS_DOMAIN[d].level_set || pa == CPU_DVFS_DOMAIN[d].doorbell) return 1;
     return 0;
@@ -198,6 +248,7 @@ static inline int cpu_dvfs_write_allowed(uint64_t pa)
 
 static inline int cpu_dvfs_read_allowed(uint64_t pa)
 {
+    if (!pa) return 0;
     for (unsigned d = 0; d < CPU_DVFS_DOMAINS; d++)
         if (pa == CPU_DVFS_DOMAIN[d].level_get || pa == CPU_DVFS_DOMAIN[d].limits_get) return 1;
     return 0;
@@ -208,7 +259,10 @@ static inline uint32_t cpu_dvfs_rd(const struct cpu_dvfs_io *io, uint64_t pa)
     return cpu_dvfs_read_allowed(pa) ? io->rd32(io->ctx, pa) : UINT32_C(0xffffffff);
 }
 
-/* LEVEL_GET 0 is "no request" and 255 "not published"; only 1..levels-1 is a level the firmware runs. */
+/* Both platforms reserve GET 0 out of policy. On SP11 it is a declared 710.4 MHz
+ * index, but CPUCP also leaves it as the reset/unpublished value until a standard
+ * PERF_LEVEL_SET initializes publication; live clock sampling proves it cannot
+ * be treated as a truthful OPP. */
 static inline int cpu_dvfs_valid(unsigned d, uint32_t get)
 {
     return get >= 1 && get < CPU_DVFS_DOMAIN[d].levels;
@@ -219,12 +273,13 @@ static inline unsigned cpu_dvfs_request(struct cpu_dvfs_state *s, const struct c
 {
     const struct cpu_dvfs_domain_desc *k = &CPU_DVFS_DOMAIN[d];
     struct cpu_dvfs_domain *g = &s->domain[d];
-    /* Never 0 (no request) or a boost level: the floor/ceiling already keep
-     * level inside [1, sustained]; this is the last line. */
+    /* Never 0 or a boost level. A16 historically uses 0 as no request; SP11
+     * also exposes reset/unpublished 0 even though its OPP table declares it. */
     if (!level || level > k->sustained || g->latched) return 0;
-    if (!cpu_dvfs_write_allowed(k->level_set) || !cpu_dvfs_write_allowed(k->doorbell)) return 0;
+    if (!cpu_dvfs_write_allowed(k->level_set)) return 0;
+    if (k->doorbell && !cpu_dvfs_write_allowed(k->doorbell)) return 0;
     io->wr32(io->ctx, k->level_set, level);   /* the level before the doorbell (wr32 ends in DSB SY) */
-    io->wr32(io->ctx, k->doorbell, k->doorbell_set);
+    if (k->doorbell) io->wr32(io->ctx, k->doorbell, k->doorbell_set);
     if (!again) g->mismatches = 0;
     g->requested = level;
     g->verify = level;
@@ -256,15 +311,27 @@ static inline void cpu_dvfs_start(struct cpu_dvfs_state *s, const struct cpu_dvf
         governed++;
         uint32_t get = cpu_dvfs_rd(io, k->level_get);
         g->initial_get = get;
-        g->limits_start = g->limits_last = cpu_dvfs_rd(io, k->limits_get);
+#if defined(SNAP_PLATFORM_SP11) && SNAP_PLATFORM_SP11
+        if (!cpu_dvfs_valid(d, get)) {
+            s->reason = 4;  /* CPUCP fastchannel not published; host preflight was skipped or lost */
+            s->status = CPU_DVFS_OFF;
+            return;
+        }
+#endif
+        g->limits_start = g->limits_last = k->limits_get ? cpu_dvfs_rd(io, k->limits_get) : 0;
         g->ceiling = SNAP_CPU_DVFS_CEILING && SNAP_CPU_DVFS_CEILING < k->sustained ?
                      SNAP_CPU_DVFS_CEILING : k->sustained;
         g->floor = SNAP_CPU_DVFS_FLOOR ? SNAP_CPU_DVFS_FLOOR : k->boot;
         if (g->floor > g->ceiling) g->floor = g->ceiling;
         if (!g->floor) g->floor = 1;
         g->cap = g->ceiling;
+#if defined(SNAP_PLATFORM_SP11) && SNAP_PLATFORM_SP11
+        /* Park SP11 WFE clusters at the cool 806 MHz floor on exit instead of 3.42 GHz. */
+        g->restore = k->boot;
+#else
         /* U2: LEVEL_GET 0 = no request, 255 = not published; restore those to the boot level. */
         g->restore = get >= 1 && get <= k->sustained ? get : k->boot;
+#endif
         g->level = cpu_dvfs_valid(d, get) ? get : 0;
         if (g->level > g->granted_max) g->granted_max = g->level;
     }
@@ -390,6 +457,22 @@ static inline unsigned cpu_dvfs_tick(struct cpu_dvfs_state *s, const struct cpu_
         }
     }
     unsigned writes = 0;
+#if defined(SNAP_PLATFORM_SP11) && SNAP_PLATFORM_SP11
+    /* Count simultaneously active clusters so 2- and 3-cluster storms stay inside the tablet TDP
+     * while single-cluster interactive bursts retain the full 3.42 GHz sustained ceiling. */
+    unsigned active_domains = 0;
+    for (unsigned d = 0; d < CPU_DVFS_DOMAINS; d++) {
+        uint64_t slots = s->domain[d].slots;
+        if (!slots) continue;
+        uint32_t dd = 0;
+        for (unsigned n = 0; n < CPU_DVFS_SLOTS; n++)
+            if ((slots >> n & 1) && p->stale[n] < CPU_DVFS_STALE_WINDOWS && p->util_pct[n] > dd)
+                dd = p->util_pct[n];
+        if (dd >= CPU_DVFS_SP11_ACTIVE_PCT) active_domains++;
+    }
+    uint32_t pwr_cap = active_domains >= 3u ? CPU_DVFS_SP11_CAP_3CLUSTER :
+                       active_domains == 2u ? CPU_DVFS_SP11_CAP_2CLUSTER : CPU_DVFS_LEVELS;
+#endif
     for (unsigned d = 0; d < CPU_DVFS_DOMAINS; d++) {
         struct cpu_dvfs_domain *g = &s->domain[d];
         const struct cpu_dvfs_domain_desc *k = &CPU_DVFS_DOMAIN[d];
@@ -404,8 +487,10 @@ static inline unsigned cpu_dvfs_tick(struct cpu_dvfs_state *s, const struct cpu_
         } else {
             g->unknown_ms += span_ms;
         }
-        uint32_t limits = cpu_dvfs_rd(io, k->limits_get);
-        if (limits != g->limits_last) { g->limits_last = limits; g->limits_changes++; }
+        if (k->limits_get) {
+            uint32_t limits = cpu_dvfs_rd(io, k->limits_get);
+            if (limits != g->limits_last) { g->limits_last = limits; g->limits_changes++; }
+        }
         if (g->latched) continue;
         uint32_t cur = g->level ? g->level : (uint32_t)g->restore;
         uint32_t ceiling = cpu_dvfs_thermal_ceiling(g->floor, g->ceiling, s->thermal_eff_mc, ready);
@@ -438,6 +523,9 @@ static inline unsigned cpu_dvfs_tick(struct cpu_dvfs_state *s, const struct cpu_
             continue;
         }
         uint32_t top = ceiling < g->cap ? ceiling : g->cap;
+#if defined(SNAP_PLATFORM_SP11) && SNAP_PLATFORM_SP11
+        if (pwr_cap < top) top = pwr_cap;
+#endif
         if (top < g->floor) top = g->floor;
         uint32_t target;
         if (demand >= CPU_DVFS_HISPEED_PCT) {
@@ -463,6 +551,18 @@ static inline unsigned cpu_dvfs_tick(struct cpu_dvfs_state *s, const struct cpu_
             writes += cpu_dvfs_request(s, io, d, target, 0);
         } else if (target >= cur) {
             g->below = 0;
+#if defined(SNAP_PLATFORM_SP11) && SNAP_PLATFORM_SP11
+        } else if (target + 1 < cur || cur > top) {
+            /* U8: down past a one-level dead band (or when the active power cap lowered top below cur),
+             * after CPU_DVFS_DOWN_WINDOWS windows, capped by top so active-cluster capping lands cleanly. */
+            if (!g->below || target > g->below_target) g->below_target = target;
+            if (++g->below >= CPU_DVFS_DOWN_WINDOWS) {
+                uint32_t to = g->below_target <= g->floor ? g->floor : g->below_target + 1;
+                if (to > top) to = top;
+                g->below = 0;
+                if (to < cur && to != g->requested) writes += cpu_dvfs_request(s, io, d, to, 0);
+            }
+#else
         } else if (target + 1 < cur) {
             /* U8: down only past a one-level dead band, after CPU_DVFS_DOWN_WINDOWS windows, to one level above
              * the highest target seen meanwhile (so the next window does not step straight back up). */
@@ -472,6 +572,7 @@ static inline unsigned cpu_dvfs_tick(struct cpu_dvfs_state *s, const struct cpu_
                 g->below = 0;
                 if (to < cur && to != g->requested) writes += cpu_dvfs_request(s, io, d, to, 0);
             }
+#endif
         } else {
             g->below = 0;
         }

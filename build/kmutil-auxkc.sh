@@ -14,6 +14,10 @@ set -eu
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 KDK=/Library/Developer/KDKs/KDK_27.0_26A428.kdk
 BOOT=$HERE/downloads/extracted/j700ap/kernelcache.release.mac17p
+if [ "$1" = "--boot" ]; then
+    BOOT=$2
+    shift 2
+fi
 OUT=$1; shift
 OWNER=$(stat -f %u:%g "$(dirname "$OUT")")
 STAGE=$(mktemp -d /private/var/tmp/snapintosh-kexts.XXXXXX)
@@ -29,7 +33,7 @@ ARGS=""
 for id in $IDS; do ARGS="$ARGS -b $id"; done
 rm -f "$OUT"
 # shellcheck disable=SC2086
-kmutil create -z -x -n aux -a arm64e -V release -B "$BOOT" -A "$OUT" -r "$STAGE" $ARGS -M --kdk "$KDK"
+kmutil create -z -x -n aux -a arm64e -V release -B "$BOOT" -A "$OUT" -r "$STAGE" $ARGS -M --kdk "$KDK" --build 26A428
 chown "$OWNER" "$OUT"
 missing=0
 # Exact bundle list from __PRELINK_INFO, plus a fileset entry for every kext

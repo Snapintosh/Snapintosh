@@ -455,6 +455,59 @@ int sprr_views_sync_cpu_compared(struct sprr_views *v,const struct shadow *s,uns
     if(!source || !destination || !stats)return 0;
     return sync_cpu_mapped(v,s,cpu,pperm,0,0,source,destination,stats,0,0,0);
 }
+#if SNAP_KERNEL_MEMO_SYNC
+int sprr_views_sync_cpu_dirty(struct sprr_views *v,const struct shadow *s,unsigned cpu,
+    uint64_t pperm,sprr_table_reader source,sprr_table_reader destination,
+    struct sprr_store_compare_stats *stats,const uint64_t dirty_mask[SPRR_VIEW_TABLES/64])
+{
+    if(!source || !destination || !stats || !dirty_mask)return 0;
+    sprr_count(&stats->calls);
+    if(!configured(v,s) || cpu>=SPRR_VIEW_CPUS ||
+       (pperm&~SPRR_PPERM_MUTABLE)!=SPRR_PPERM_INITIAL) {
+        sprr_count(&stats->failures);return 0;
+    }
+    const volatile uint64_t *pages[SPRR_VIEW_TABLES];
+    const volatile uint64_t *copies[SPRR_VIEW_TABLES];
+    for(unsigned n=0;n<v->count;n++) {
+        if(!(dirty_mask[n/64]&(UINT64_C(1)<<(n%64))))continue;
+        const struct sprr_view_table *t=&v->tables[n];
+        if(t->level>3 || (t->source&4095) || !t->copy[cpu] || (t->copy[cpu]&4095)) {
+            sprr_count(&stats->failures);return 0;
+        }
+        pages[n]=source(s->ctx,t->source);
+        copies[n]=destination(s->ctx,t->copy[cpu]);
+        if(!pages[n] || ((uintptr_t)pages[n]&7) || !copies[n] || ((uintptr_t)copies[n]&7)) {
+            sprr_count(&stats->failures);return 0;
+        }
+        stats->tables++;
+        for(unsigned i=0;i<512;i++) {
+            uint64_t d;
+            if(!entry_decode(v,n,pages[n][i],i,cpu,pperm,0,0,&d)) {
+                sprr_count(&stats->failures);return 0;
+            }
+        }
+    }
+    for(unsigned level=4;level--;)for(unsigned n=0;n<v->count;n++) {
+        if(v->tables[n].level!=level)continue;
+        if(!(dirty_mask[n/64]&(UINT64_C(1)<<(n%64))))continue;
+        for(unsigned i=0;i<512;i++) {
+            uint64_t d;
+            if(!entry_decode(v,n,pages[n][i],i,cpu,pperm,0,0,&d)) {
+                sprr_count(&stats->failures);return 0;
+            }
+            sprr_count(&stats->compared);
+            if(copies[n][i]==d) {sprr_count(&stats->skipped);continue;}
+            sprr_count(&stats->changed);
+            if(s->write(s->ctx,v->tables[n].copy[cpu]+8UL*i,d)) {
+                sprr_count(&stats->failures);return 0;
+            }
+        }
+    }
+    if(v->syncs[cpu]!=UINT64_MAX)v->syncs[cpu]++;
+    sprr_count(&stats->complete);
+    return 1;
+}
+#endif
 int sprr_views_verify_cpu(struct sprr_views *v,const struct shadow *s,unsigned cpu,
                           uint64_t pperm)
 {

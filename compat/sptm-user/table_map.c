@@ -243,6 +243,19 @@ enum sptm_result sptm_mac_user_leaf_policy(unsigned flags,unsigned table_type,
             return SPTM_UNSUPPORTED_OPTIONS;
         return SPTM_OK;
     }
+#if SNAP_USER_JIT
+    if(table_type==SPTM_MAC_PAGE_TABLE && data_type==SPTM_MAC_USER_JIT) {
+        /* Type16's 0x8828 policy admits user class5 (MAP_JIT: 0x0020...0c43)
+         * when UMPRR11 is active, and RO+NX class15 (0x0060...0cc3). */
+        uint64_t fixed=(attrs&~(0x300UL|(3UL<<58)))|0x400UL;
+        if(fixed!=0x0020000000000c43UL && fixed!=0x0060000000000cc3UL)
+            return SPTM_UNSUPPORTED_OPTIONS;
+        if(((attrs>>8)&3)<2)return SPTM_UNSUPPORTED_OPTIONS;
+        if(fixed==0x0020000000000c43UL && !(flags&SPTM_MAC_ROOT_FLAG_UMPRR11))
+            return SPTM_UNSUPPORTED_OPTIONS;
+        return SPTM_OK;
+    }
+#endif
     if(table_type!=SPTM_MAC_PAGE_TABLE_COMMPAGE || data_type<29 || data_type>31)
         return SPTM_TYPE_MISMATCH;
     if(!sptm_mac_commpage_va(flags,va))return SPTM_BAD_ADDRESS;
@@ -265,6 +278,9 @@ enum sptm_result sptm_mac_map_user_page(const struct sptm_memory *m,
     if((table_meta[2]==SPTM_MAC_PAGE_TABLE_SHARED)!=shared)return SPTM_TYPE_MISMATCH;
     r=data_type(m,pte,&g,&type);if(r) return r;
     if(type==SPTM_MAC_USER_TPRO && !m->retype_user_tpro)return SPTM_BAD_CONFIG;
+#if SNAP_USER_JIT
+    if(type==SPTM_MAC_USER_JIT && !m->retype_user_jit)return SPTM_BAD_CONFIG;
+#endif
     r=sptm_mac_user_leaf_policy(root_meta[10],table_meta[2],type,va,pte,&g);
     if(r)return r;
     /* Device-window leaves are never dereferenced by the monitor. */

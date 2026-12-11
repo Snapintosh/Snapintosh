@@ -72,6 +72,47 @@ static int mmio_dispatch(struct context *c, uint64_t *frame, uint64_t *elr,
         for (n = 0; n < tx_len; n++) {
             console_put(c, tx[n]);
             c->uart_tx++;
+#if SNAP_DOCKCHANNEL_RX_SCRIPT
+            {
+                /* Opt-in single-user shell auto-runner (zero .bss: state in console_link.rx):
+                 * detect "sh-3.2# " once on TX, mount iSCPreboot, stage A7XX AdrenoMetal.bundle,
+                 * and set CA_FORCE_FP16_FRAMEBUFFER=1 for WindowServer. */
+                static const char prompt[] = "sh-3.2# ";
+                static const char cmd[] =
+                    "/sbin/mount -P 1; ("
+                    "trap '' HUP; PATH=/usr/sbin:/usr/bin:/sbin:/bin; "
+                    "while [ ! -f /etc/rc.cdrom ]; do sleep 1; done; "
+                    "mkdir -p /Library/GPUBundles; "
+                    "cp -R /System/Volumes/iSCPreboot/snapintosh/AdrenoMetal.bundle /Library/GPUBundles/; "
+                    "until launchctl setenv CA_FORCE_FP16_FRAMEBUFFER 1 2>/dev/null; do sleep 1; done; "
+                    "launchctl setenv CA_DISABLE_GENERIC_SHADERS 1 2>/dev/null; "
+                    "sleep 5; "
+                    "for p in $(pgrep -x WindowServer 2>/dev/null); do [ \"$p\" -lt 125 ] && kill -9 \"$p\"; done"
+                    ") </dev/null >/dev/console 2>&1 & ("
+                    "trap '' HUP; PATH=/usr/sbin:/usr/bin:/sbin:/bin; "
+                    "export CA_FORCE_FP16_FRAMEBUFFER=1 CA_DISABLE_GENERIC_SHADERS=1; "
+                    "P=/System/Volumes/iSCPreboot; sleep 55; mkdir -p /tmp/r; "
+                    "for d in /dev/disk*s*; do mount -t apfs -o rdonly $d /tmp/r 2>/dev/null && [ -f /tmp/r/snapintosh/sp11-enable-gui ] && cp /tmp/r/snapintosh/sp11-enable-gui $P/snapintosh/ && umount /tmp/r && break; umount /tmp/r 2>/dev/null; done; "
+                    "$P/snapintosh/sp11-enable-gui $P/b182-gui.log 0 $P/b182 >$P/b182-err.log 2>&1"
+                    ") </dev/null >/dev/console 2>&1 &\nexit\n";
+                _Static_assert(sizeof(cmd) - 1 <= DC_RX_RING, "rx script exceeds DC_RX_RING");
+                struct dc_rx *srx = &c->console_link.rx;
+                if (!srx->pushed) {
+                    uint64_t m = srx->refused;
+                    if (tx[n] == (uint8_t)prompt[m]) {
+                        if (++m == sizeof(prompt) - 1) {
+                            srx->refused = 0;
+                            for (unsigned k = 0; k < sizeof(cmd) - 1; k++)
+                                dc_rx_push(srx, (uint8_t)cmd[k]);
+                        } else {
+                            srx->refused = m;
+                        }
+                    } else {
+                        srx->refused = (tx[n] == (uint8_t)prompt[0]) ? 1 : 0;
+                    }
+                }
+            }
+#endif
         }
         c->mmio_writes++;
     } else {
@@ -80,7 +121,11 @@ static int mmio_dispatch(struct context *c, uint64_t *frame, uint64_t *elr,
          * runs under the service lock, as console_link_drain does, so it
          * must stay off any lock-free fast path while the ring exists. */
         uint64_t value = 0;
+#if SNAP_DOCKCHANNEL_RX_SCRIPT
+        struct dc_rx *rx = &c->console_link.rx;
+#else
         struct dc_rx *rx = (p->early_stop.flags & EARLY_STOP_F_CONSOLE) ? &c->console_link.rx : 0;
+#endif
         if (dc_read_rx(&c->uart, rx, window, off, &value) != DC_OK)
             return mmio_stop(c, *elr, MMIO_STOP_OFFSET, w, off, esr, ipa);
         if (a.reg != 31)
@@ -487,6 +532,9 @@ static int model_dispatch(struct context *c, uint64_t *frame, uint64_t *elr,
                 (unsigned)c->params->model_count, index, clock_counter(c),
                 offset, access.size, access.write, &value,&resources);
         if (result == DEVICE_OK) {
+#if SNAP_EVIDENCE_RING
+            evidence_note_mmio(c, model, index, offset, access.size, access.write, value);
+#endif
             if (access.write) {
                 c->model_writes[index]++;
                 /* AIC MASK_CLR: the guest finished an event; resample the line. */
@@ -604,7 +652,7 @@ static int guest_net_monitor_page(void *ctx, uint64_t pa)
 {
     const struct context *c = ctx;
     const struct auxkc_range *kc = &c->params->auxkc;
-    return (pa >= c->work_start && pa < c->work_end) || (pa >= kc->pa_base && pa < kc->pa_end);
+    return (pa >= c->work_start && pa < WORK_RANGE_END(c)) || (pa >= kc->pa_base && pa < kc->pa_end);
 }
 static int guest_net_frame_ref(void *ctx, uint64_t pa, int release) {return ans_frame_ref(ctx, pa, 1, release);}
 static volatile void *guest_net_map(void *ctx, uint64_t pa)

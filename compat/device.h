@@ -69,6 +69,9 @@
  * NVMe: config[1] RAM disk bytes, config[2] completion IRQ 1039. */
 #define DEVICE_ANS_ASC_V1 49
 #define DEVICE_ANS_NVME_V1 50
+#if defined(SNAP_T6041) && SNAP_T6041
+#define DEVICE_PMGR_T6041_PS_V1 51
+#endif
 #include "pmu-rtc.h"
 #define DEVICE_SEP_ASC_MESSAGES 8
 #define DEVICE_I2C_FIFO_WORDS 16
@@ -284,6 +287,13 @@ struct device_state {
          * count, PC, IPA, ESR, supplied value, restored register value, LR,
          * vCPU slot. Pure device reads never consult or alter this observer. */
         uint64_t cpu_perf_reads[2][8];
+#if defined(SNAP_T6041) && SNAP_T6041
+        /* Opt-in T6041 PMGR PS-register state table (2164 B, fits inside existing 2180 B union). */
+        struct {
+            uint32_t off[270], val[270];
+            uint32_t count;
+        } t6041_ps;
+#endif
     };
     uint64_t dram_policy;
     uint64_t counter_enable[4];

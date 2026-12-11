@@ -8,6 +8,7 @@
 #define SPTM_MAC_ENTRY_SIZE 16UL
 #define SPTM_MAC_DEFAULT 11u
 #define SPTM_MAC_USER_EXEC 14u
+#define SPTM_MAC_USER_JIT 16u
 #define SPTM_MAC_USER_TPRO 17u
 #define SPTM_MAC_USER_ROOT_TABLE 18u
 #define SPTM_MAC_SHARED_ROOT_TABLE 19u
@@ -37,7 +38,7 @@ static inline unsigned sptm_mac_type_policy(unsigned type)
     case 7: case 13: return 0x0008u;
     case SPTM_MAC_USER_EXEC: return 0xa800u;
     case 15: return 0xa888u;
-    case 16: return 0x8828u;
+    case SPTM_MAC_USER_JIT: return 0x8828u;
     case SPTM_MAC_USER_TPRO: return 0x8a88u;
     case SPTM_MAC_ROZONE: case 27: return 0x0800u;
     case 28: case 39: return 0x8800u;
@@ -287,6 +288,17 @@ struct sptm_memory {
     /* Optional DART table verdicts (compat/sptm-dart-memo.h), only on the
      * service-token path; NULL scans every table. */
     struct sptm_dart_memo *dart_memo;
+#endif
+#if SNAP_USER_JIT
+    /* Optional XNU_USER_JIT (type 16) physical-aperture seal/release hook:
+     * byte6=0xb in Apple's SPTM descriptor (EL1 RO/NX), same seal contract as
+     * retype_user_exec. */
+    int (*retype_user_jit)(void *ctx,uint64_t pa,uint64_t old_type,uint64_t new_type);
+#endif
+#if SNAP_FINE_HW_TABLES
+    /* Optional lock around root_memo / nest_fast inside converted UNNEST_REGION
+     * (L2 aux lock; released before any m->publish call). */
+    void (*memo_lock)(void *ctx,int lock);
 #endif
 };
 
@@ -612,6 +624,12 @@ struct sptm_multipage_plan {
 };
 enum sptm_result sptm_mac_multipage_plan(const struct sptm_memory *m,uint64_t ops,
     uint64_t count,struct sptm_multipage_plan *p);
+#if SNAP_FINE_HW_TABLES
+enum sptm_result sptm_mac_update_region_prepare(const struct sptm_memory *m,
+    const struct sptm_update_backend *b, struct sptm_update_workspace *w,
+    uint64_t root, uint64_t va, uint64_t count, uint64_t templates,
+    uint64_t options, uint64_t scratch);
+#endif
 enum sptm_result sptm_mac_update_region(const struct sptm_memory *m,
     const struct sptm_update_backend *b, struct sptm_update_workspace *w,
     uint64_t root, uint64_t va, uint64_t count, uint64_t templates,

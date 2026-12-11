@@ -82,9 +82,16 @@ _Static_assert(OP_NOP == A8XX_E_CP_NOP && OP_WAIT_MEM_WRITES == A8XX_E_CP_WAIT_M
                "opcodes");
 _Static_assert(EV_CACHE_FLUSH_TS == A8XX_E_CACHE_FLUSH_TS && EV_CCU_CLEAN_COLOR == A8XX_E_CCU_CLEAN_COLOR &&
                EV_CACHE_CLEAN == A8XX_E_CACHE_CLEAN, "events");
+#if SNAP_ADRENO_A7XX
+_Static_assert(ADRENO_CP_RB_CNTL == ADRENO_PA + 4 * 0x0802u &&
+               ADRENO_RBBM_INT_0_STATUS == ADRENO_PA + 4 * 0x0201u &&
+               ADRENO_CP_HW_FAULT == ADRENO_PA + 4 * 0x0821u &&
+               ADRENO_CP_INTERRUPT_STATUS_GLOBAL == ADRENO_PA + 4 * 0x0823u, "a7xx regs");
+#else
 _Static_assert(ADRENO_CP_RB_CNTL == ADRENO_PA + 4 * A8XX_REG_CP_RB_CNTL &&
                ADRENO_RBBM_INT_0_STATUS == ADRENO_PA + 4 * A8XX_REG_RBBM_INT_0_STATUS &&
                ADRENO_CP_INTERRUPT_STATUS_GLOBAL == ADRENO_PA + 4 * A8XX_REG_CP_INTERRUPT_STATUS_GLOBAL, "regs");
+#endif
 #endif
 
 /* adreno_pm4.xml pm4_parity, re-derived here (not the monitor's copy). */
@@ -105,6 +112,9 @@ static int pkt7_ok(uint32_t h) { return h >> 28 == 7 && !(h & 0x0f000000u) && h 
 struct ref { char what[48], window[16]; uint64_t va, pa, size; int write; };
 static struct {
     uint32_t rb_cntl, rbbm_status, int0, cp_global;
+#if SNAP_ADRENO_A7XX
+    uint32_t hw_fault;
+#endif
     unsigned busy_polls, busy_after_doorbell, busy_forever;
     int halt, stall, drop_bv_fence, fault_in_ib;
     uint32_t int0_in_ib, cp_global_in_ib;
@@ -299,8 +309,11 @@ static uint32_t ring_rd(void *ctx, uint64_t pa)
 {
     cp_catch_up();
     int gx = pa == ADRENO_CP_RB_CNTL || pa == ADRENO_RBBM_STATUS || pa == ADRENO_RBBM_INT_0_STATUS ||
+#if SNAP_ADRENO_A7XX
+             pa == ADRENO_CP_HW_FAULT ||
+#endif
              pa == ADRENO_CP_INTERRUPT_STATUS_GLOBAL;
-    if (gx && !(r.cx & (1u << 16))) r.mmio_reads_cx_off++;
+    if (gx && !(r.cx & ADRENO_CX_ON_MASK)) r.mmio_reads_cx_off++;
     switch (pa) {
     case ADRENO_CP_RB_CNTL: return cp.rb_cntl;
     case ADRENO_RBBM_STATUS:
@@ -309,6 +322,9 @@ static uint32_t ring_rd(void *ctx, uint64_t pa)
         return cp.rbbm_status;
     case ADRENO_RBBM_INT_0_STATUS: return cp.int0;
     case ADRENO_CP_INTERRUPT_STATUS_GLOBAL: return cp.cp_global;
+#if SNAP_ADRENO_A7XX
+    case ADRENO_CP_HW_FAULT: return cp.hw_fault;
+#endif
     }
     return m_rd(ctx, pa);
 }

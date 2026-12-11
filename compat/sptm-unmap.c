@@ -123,6 +123,9 @@ enum sptm_result sptm_mac_unmap_kernel_disjoint(const struct sptm_memory *m,
     unsigned lock=(unsigned)im[0]|((unsigned)im[1]<<8);
     if(data[0] || data[1] || (lock&1) || lock>0xfff1)return SPTM_FRAME_BUSY;
     if(data[2]!=SPTM_MAC_DEFAULT && data[2]!=SPTM_MAC_USER_EXEC &&
+#if SNAP_USER_JIT
+       data[2]!=SPTM_MAC_USER_JIT &&
+#endif
        data[2]!=SPTM_MAC_USER_TPRO)return SPTM_TYPE_MISMATCH;
     if(im[2]!=SPTM_MAC_DEFAULT && im[2]!=SPTM_MAC_KERNEL_RESTRICTED)
         return SPTM_TYPE_MISMATCH;

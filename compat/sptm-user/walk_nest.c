@@ -29,7 +29,7 @@ static enum sptm_result config(const struct sptm_memory *m,
        (m->frame_map_pa<m->alloc_high && m->frame_map_pa+size>m->alloc_low))
         return SPTM_BAD_CONFIG;
     if(root&0x3fff) return SPTM_BAD_ADDRESS;
-    if(b->active_refs>6 || ((b->active_refs || b->mirror) && (!b->prepare_leaf || !b->commit_leaf)))
+    if(b->active_refs>GUEST_CPU_COUNT || ((b->active_refs || b->mirror) && (!b->prepare_leaf || !b->commit_leaf)))
         return SPTM_BAD_CONFIG;
     if(((b->ttbr0&PA_MASK)==root && !b->active_refs) || (b->ttbr1&PA_MASK)==root)
         return SPTM_FRAME_BUSY;
@@ -325,15 +325,23 @@ enum sptm_result sptm_mac_unnest_region(const struct sptm_memory *m,
         /* compat/nest-fast.h 3: a 4K table too; its verdict may also carry
          * the count this scan makes (known), and then the scan is skipped. */
         uint64_t known=UINT64_MAX;
+#if SNAP_FINE_HW_TABLES
+        if(m->memo_lock)m->memo_lock(m->ctx,1);
+#endif
         int proved=g.shift==14 ?
             sptm_root_shared_proof(m,tte&g.pa_mask,plan.base+i*span,u[12],(unsigned)get(u+10,2)) :
             sptm_root_shared_proof_4k(m,tte&g.pa_mask,plan.base+i*span,u[12],(unsigned)get(u+10,2),&known);
+        if(proved>=0 && m->nest_fast)m->nest_fast->unnest_tables++;
+#if SNAP_FINE_HW_TABLES
+        if(m->memo_lock)m->memo_lock(m->ctx,0);
+#endif
+        if(proved<0)return SPTM_SHADOW_FAILED;
 #else
         int proved=g.shift==14 ?
             sptm_root_shared_proof(m,tte&g.pa_mask,plan.base+i*span,u[12],(unsigned)get(u+10,2)) : 0;
-#endif
         if(proved<0)return SPTM_SHADOW_FAILED;
         if(m->nest_fast)m->nest_fast->unnest_tables++;
+#endif
         uint64_t nonzero=0;
 #if SNAP_UNNEST_4K_FAST
         if(proved && known!=UINT64_MAX)nonzero=known;
@@ -346,14 +354,27 @@ enum sptm_result sptm_mac_unnest_region(const struct sptm_memory *m,
             nonzero++;
         }
 #if SNAP_UNNEST_4K_FAST
-        if(proved && g.shift==12 &&
-           sptm_root_shared_count_4k(m,tte&g.pa_mask,plan.base+i*span,u[12],(unsigned)get(u+10,2),nonzero)<0)
-            return SPTM_SHADOW_FAILED;
+        if(proved && g.shift==12) {
+#if SNAP_FINE_HW_TABLES
+            if(m->memo_lock)m->memo_lock(m->ctx,1);
+#endif
+            int cr=sptm_root_shared_count_4k(m,tte&g.pa_mask,plan.base+i*span,u[12],(unsigned)get(u+10,2),nonzero);
+#if SNAP_FINE_HW_TABLES
+            if(m->memo_lock)m->memo_lock(m->ctx,0);
+#endif
+            if(cr<0)return SPTM_SHADOW_FAILED;
+        }
         }
 #endif
         if(proved)plan.leaves+=nonzero;
         else {
+#if SNAP_FINE_HW_TABLES
+        if(m->memo_lock)m->memo_lock(m->ctx,1);
+#endif
         if(m->nest_fast)m->nest_fast->unnest_walked++;
+#if SNAP_FINE_HW_TABLES
+        if(m->memo_lock)m->memo_lock(m->ctx,0);
+#endif
 #endif
         for(unsigned n=0;n<g.page_size/8;n++) {
             uint64_t pte=get(page+n*8,8);

@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 #pragma once
 #include "sprr-view.h"
+#if SNAP_KERNEL_MEMO_SYNC
+#include "sprr-table-memo.h"
+#endif
 
 /* Caller holds the service lock. Save only after a successful full kernel
  * sync/publication; invalidate before any independent private-view mutation.
@@ -12,6 +15,9 @@ struct sprr_reuse_state {
     uint64_t valid,root,count,pperm[SPRR_VIEW_CPUS];
     struct sprr_view_table tables[SPRR_VIEW_TABLES];
     uint64_t words[SPRR_VIEW_TABLES][512];
+#if SNAP_KERNEL_MEMO_SYNC
+    uint64_t memo_proof,memo_proven;
+#endif
 };
 static inline void sprr_reuse_invalidate(struct sprr_reuse_state *r)
 {r->valid=0;r->invalidations++;}
@@ -152,6 +158,9 @@ static inline int sprr_reuse_save(struct sprr_reuse_state *r,
     const struct sprr_views *v,const struct shadow *s,const uint64_t pp[SPRR_VIEW_CPUS])
 {
     r->valid=0;
+#if SNAP_KERNEL_MEMO_SYNC
+    r->memo_proven=0;
+#endif
     if(!sprr_reuse_configured(v,s,pp)) {r->errors++;return 0;}
     for(unsigned n=0;n<v->count;n++) {
         const struct sprr_view_table *a=&v->tables[n];
@@ -164,3 +173,84 @@ static inline int sprr_reuse_save(struct sprr_reuse_state *r,
     for(unsigned cpu=0;cpu<SPRR_VIEW_CPUS;cpu++)r->pperm[cpu]=pp[cpu];
     r->saves++;r->valid=1;return 1;
 }
+#if SNAP_KERNEL_MEMO_SYNC && SNAP_REUSE_MATCH_MAPPED
+/* Single-pass comparison against the saved kernel reuse snapshot that records
+ * every differing table in dirty_mask when metadata is unchanged, using
+ * sprr_table_memo stamps to skip unmodified arena tables in O(1):
+ *  -1: invalid configuration, source read error, or audit memo mismatch (terminal)
+ *   1: exact hit (no table changed and every CPU's pperm matches)
+ *   2: metadata (root, count, sources, levels, copies) matches; dirty_mask
+ *      names every table whose canonical words changed
+ *   0: snapshot invalid, metadata changed, or unmapped source (full sync).
+ * When audit_exact != 0, every table is read and compared verbatim and any
+ * disagreement with a memo-clean claim is terminal (-1). */
+static inline int sprr_reuse_diff_mapped(struct sprr_reuse_state *r,
+    const struct sprr_views *v,const struct shadow *s,const uint64_t pp[SPRR_VIEW_CPUS],
+    sprr_table_reader map,void *map_ctx,const struct sprr_table_memo *memo,
+    int audit_exact,uint64_t dirty_mask[SPRR_VIEW_TABLES/64])
+{
+    r->calls++;
+    if(!sprr_reuse_configured(v,s,pp) || !dirty_mask) {r->errors++;r->valid=0;return -1;}
+    for(unsigned w=0;w<SPRR_VIEW_TABLES/64;w++)dirty_mask[w]=0;
+    if(!r->valid || r->root!=s->root || r->count!=v->count || !map)return 0;
+    int pperm_changed=0;
+    for(unsigned cpu=0;cpu<SPRR_VIEW_CPUS;cpu++)if(r->pperm[cpu]!=pp[cpu])pperm_changed=1;
+    for(unsigned n=0;n<v->count;n++) {
+        const struct sprr_view_table *a=&r->tables[n],*b=&v->tables[n];
+        if(a->source!=b->source || a->level!=b->level)return 0;
+        for(unsigned cpu=0;cpu<SPRR_VIEW_CPUS;cpu++)if(a->copy[cpu]!=b->copy[cpu])return 0;
+    }
+    int memo_ok=r->memo_proven && memo && sprr_table_memo_usable(memo) && r->memo_proof<=memo->clock;
+    int use_memo=memo_ok && !audit_exact;
+    int any_dirty=0;
+    for(unsigned n=0;n<v->count;n++) {
+        const struct sprr_view_table *b=&v->tables[n];
+        int clean=0;
+        if(memo_ok && !(b->source&4095) && b->source>=memo->base &&
+           (b->source-memo->base)/4096<memo->pages) {
+            uint64_t mw=memo->page[(b->source-memo->base)/4096];
+            clean=(mw&SPRR_TABLE_MEMO_POOL) && ((mw>>16)<=r->memo_proof);
+        }
+        if(use_memo && clean)continue;
+        const volatile uint64_t *w=(b->source&4095) ? 0 : map(map_ctx,b->source);
+        if(!w)return 0;
+        const uint64_t *saved=r->words[n];
+        uint64_t diff=0;
+        for(unsigned j=0;j<512;j+=8)
+            diff|=(saved[j]^w[j])|(saved[j+1]^w[j+1])|(saved[j+2]^w[j+2])|(saved[j+3]^w[j+3])|
+                  (saved[j+4]^w[j+4])|(saved[j+5]^w[j+5])|(saved[j+6]^w[j+6])|(saved[j+7]^w[j+7]);
+        if(diff) {
+            if(audit_exact && clean) {r->mismatches++;r->valid=0;r->memo_proven=0;return -1;}
+            dirty_mask[n/64]|=UINT64_C(1)<<(n%64);
+            any_dirty=1;
+        }
+    }
+    if(!any_dirty && !pperm_changed) {
+        if(memo && sprr_table_memo_usable(memo)) {r->memo_proof=memo->clock;r->memo_proven=1;}
+        r->hits++;return 1;
+    }
+    return 2;
+}
+/* Incremental companion to sprr_reuse_save: copies only dirty_mask tables from
+ * canonical memory into r->words, updates r->pperm and increments r->saves so
+ * PPERM variant caches (sprr_variants_exact) observe the mutation. */
+static inline int sprr_reuse_update_dirty(struct sprr_reuse_state *r,
+    const struct sprr_views *v,const struct shadow *s,const uint64_t pp[SPRR_VIEW_CPUS],
+    sprr_table_reader map,void *map_ctx,const struct sprr_table_memo *memo,
+    const uint64_t dirty_mask[SPRR_VIEW_TABLES/64])
+{
+    r->valid=0;r->memo_proven=0;
+    if(!sprr_reuse_configured(v,s,pp) || !map || !dirty_mask ||
+       r->root!=s->root || r->count!=v->count) {r->errors++;return 0;}
+    for(unsigned n=0;n<v->count;n++) {
+        if(!(dirty_mask[n/64]&(UINT64_C(1)<<(n%64))))continue;
+        const volatile uint64_t *w=(v->tables[n].source&4095) ? 0 : map(map_ctx,v->tables[n].source);
+        if(!w) {r->errors++;return 0;}
+        for(unsigned i=0;i<512;i++)r->words[n][i]=w[i];
+    }
+    for(unsigned cpu=0;cpu<SPRR_VIEW_CPUS;cpu++)r->pperm[cpu]=pp[cpu];
+    r->saves++;r->valid=1;
+    if(memo && sprr_table_memo_usable(memo)) {r->memo_proof=memo->clock;r->memo_proven=1;}
+    return 1;
+}
+#endif

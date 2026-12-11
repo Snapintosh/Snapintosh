@@ -62,13 +62,19 @@
 
 #define HW_WALK_ROOTS 1024u          /* live hardware-walked user roots */
 #define HW_WALK_INDEX (2u*HW_WALK_ROOTS)
+#if SNAP_USER_JIT
+#define HW_WALK_VARIANTS 4u          /* w = (tpro_w) | (jit_w << 1) */
+#define HW_WALK_TABLES 64u           /* copied tables per TPRO/JIT root (~120 MiB L3 span) */
+#else
+#define HW_WALK_VARIANTS 2u
 #define HW_WALK_TABLES 32u           /* copied tables per UMPRR18 root, root included */
-#define HW_WALK_ASID_BASE 0x400u     /* hardware ASIDs: base + 2*record + w */
+#endif
+#define HW_WALK_ASID_BASE 0x400u     /* hardware ASIDs: base + HW_WALK_VARIANTS*record + w */
 #define HW_WALK_OWNER 201u           /* table-pool domain of every copy page */
 #define HW_WALK_DISCOVER_TABLES 8192u
 #define HW_WALK_LEAF_BITS (PT_OA_MASK|PT_LEAF_ATTRS|PT_LEAF_UPPER|3UL|(3UL<<58))
 _Static_assert((HW_WALK_INDEX&(HW_WALK_INDEX-1))==0,"open-addressed index is a power of two");
-_Static_assert(HW_WALK_ASID_BASE+2u*HW_WALK_ROOTS<=0x10000u,"16-bit hardware ASIDs");
+_Static_assert(HW_WALK_ASID_BASE+HW_WALK_VARIANTS*HW_WALK_ROOTS<=0x10000u,"16-bit hardware ASIDs");
 /* The slot ASIDs (probes/xnuboot.c native_asid: 0x100+4*slot+2w+k) end here
  * for the wide cache's 192 slots, and hardware-walk ASIDs start above. */
 #define HW_WALK_SLOT_ASID_END (0x100u+4u*192u)
@@ -93,10 +99,14 @@ struct hw_walk_ops {
  * translates, and the copied parent entry that links it (parent table index,
  * entry index). Parents precede children in the array. */
 struct hw_walk_table {
-    uint64_t source,va,copy[2];
+    uint64_t source,va,copy[HW_WALK_VARIANTS];
     uint16_t level,parent,slot,pad;
 };
+#if SNAP_USER_JIT
+_Static_assert(sizeof(struct hw_walk_table)==56,"copied-table record (4 variants)");
+#else
 _Static_assert(sizeof(struct hw_walk_table)==40,"copied-table record");
+#endif
 /* entry is the active-root identity monitor paths read where a cached shadow
  * entry used to be (root, XNU's ASID, format 1, flags, valid; no shadow). */
 struct hw_walk_root {
@@ -157,12 +167,12 @@ static inline struct hw_walk_root *hw_walk_of_entry(struct hw_walk_state *st,
     return &st->roots[(at-base)/sizeof(struct hw_walk_root)];
 }
 static inline unsigned hw_walk_asid(const struct hw_walk_root *r,unsigned w)
-{return HW_WALK_ASID_BASE+2u*r->index+(r->count ? (w&1u) : 0u);}
-/* The TTBR0 value of variant w: a copy of the root for an UMPRR18 root, the
+{return HW_WALK_ASID_BASE+HW_WALK_VARIANTS*r->index+(r->count ? (w&(HW_WALK_VARIANTS-1u)) : 0u);}
+/* The TTBR0 value of variant w: a copy of the root for a dynamic-SPRR root, the
  * guest root itself otherwise; each with its own hardware ASID. */
 static inline uint64_t hw_walk_ttbr0(const struct hw_walk_root *r,unsigned w)
 {
-    uint64_t table=r->count ? r->t[0].copy[w&1u] : r->entry.root;
+    uint64_t table=r->count ? r->t[0].copy[w&(HW_WALK_VARIANTS-1u)] : r->entry.root;
     return table|((uint64_t)hw_walk_asid(r,w)<<48);
 }
 /* Bits the hardware reads in a leaf, against the policy's admitted set. */
@@ -193,7 +203,7 @@ static inline int hw_walk_decode(const struct hw_walk_root *r,unsigned n,uint64_
         int child=hw_walk_copied(r,d&PT_OA_MASK);
         if(child>=0) {
             if(r->t[child].level!=t->level+1u)return 0;
-            d=(d&~PT_OA_MASK)|r->t[child].copy[w&1u];
+            d=(d&~PT_OA_MASK)|r->t[child].copy[w&(HW_WALK_VARIANTS-1u)];
         }
         *out=d;return 1;
     }
@@ -202,10 +212,17 @@ static inline int hw_walk_decode(const struct hw_walk_root *r,unsigned n,uint64_
         if((r->umprr&0xc0000)!=0x40000)return 0;
         d=(d&~(PT_AP|PT_PXN|PT_UXN))|PT_PXN|PT_UXN|(UINT64_C(1)<<6);
         if(!(w&1u))d|=UINT64_C(2)<<6;
+#if SNAP_USER_JIT
+    } else if(sprr_pte_class(d)==5) {
+        if((r->umprr&0x00c00)!=0x00800)return 0;
+        /* Strict W^X: w&2 (EL0 JIT write) -> RW+NX; otherwise (EL0 exec / EL1) -> RX (EL1 RO+NX). */
+        if(w&2u) d=(d&~(PT_AP|PT_PXN|PT_UXN))|PT_PXN|PT_UXN|(UINT64_C(1)<<6);
+        else     d=(d&~(PT_AP|PT_PXN|PT_UXN))|PT_PXN|(UINT64_C(3)<<6);
+#endif
     } else if(!sprr_fixed_native_leaf(d))return 0;
     *out=d;return 1;
 }
-/* Re-translate entries i0..i1 of table n into both copies (stores only what
+/* Re-translate entries i0..i1 of table n into all variant copies (stores only what
  * changed). 0: an untranslatable source entry or an access failure. */
 static inline int hw_walk_translate(const struct hw_walk_ops *o,struct hw_walk_root *r,
                                     unsigned n,unsigned i0,unsigned i1,uint64_t *stored)
@@ -214,7 +231,7 @@ static inline int hw_walk_translate(const struct hw_walk_ops *o,struct hw_walk_r
     for(unsigned i=i0;i<=i1 && i<512;i++) {
         uint64_t d;
         if(o->read(o->ctx,t->source+8UL*i,&d))return 0;
-        for(unsigned w=0;w<2;w++) {
+        for(unsigned w=0;w<HW_WALK_VARIANTS;w++) {
             uint64_t want,have;
             if(!hw_walk_decode(r,n,d,i,w,&want) || o->read(o->ctx,t->copy[w]+8UL*i,&have))return 0;
             if(have!=want) {
@@ -227,28 +244,33 @@ static inline int hw_walk_translate(const struct hw_walk_ops *o,struct hw_walk_r
 }
 static inline int hw_walk_in_use(const struct hw_walk_root *r,uint64_t pa)
 {
-    for(unsigned n=0;n<r->count;n++)
-        if(r->t[n].source==pa || r->t[n].copy[0]==pa || r->t[n].copy[1]==pa)return 1;
+    for(unsigned n=0;n<r->count;n++) {
+        if(r->t[n].source==pa)return 1;
+        for(unsigned w=0;w<HW_WALK_VARIANTS;w++)
+            if(r->t[n].copy[w]==pa)return 1;
+    }
     return 0;
 }
-/* Append a copied table (both copies zero, not yet linked). -1 when full. */
+/* Append a copied table (all copies zero, not yet linked). -1 when full. */
 static inline int hw_walk_add(const struct hw_walk_ops *o,struct hw_walk_root *r,uint64_t source,
                               unsigned level,uint64_t va,unsigned parent,unsigned slot)
 {
     if(r->count>=HW_WALK_TABLES || !source || (source&4095) || level>3 ||
        hw_walk_copied(r,source)>=0)return -1;
-    uint64_t copy[2];
-    for(unsigned w=0;w<2;w++) {
+    uint64_t copy[HW_WALK_VARIANTS];
+    for(unsigned w=0;w<HW_WALK_VARIANTS;w++) {
         copy[w]=o->alloc(o->ctx);
-        if(!copy[w] || (copy[w]&4095) || copy[w]==source || hw_walk_in_use(r,copy[w]) ||
-           (w && copy[0]==copy[1])) {
-            for(unsigned k=0;k<=w && k<2;k++)if(copy[k])o->release(o->ctx,copy[k]);
+        int dup=0;
+        for(unsigned j=0;j<w;j++)dup|=(copy[j]==copy[w]);
+        if(!copy[w] || (copy[w]&4095) || copy[w]==source || hw_walk_in_use(r,copy[w]) || dup) {
+            for(unsigned k=0;k<=w && k<HW_WALK_VARIANTS;k++)if(copy[k])o->release(o->ctx,copy[k]);
             return -1;
         }
     }
     struct hw_walk_table *t=&r->t[r->count];
-    *t=(struct hw_walk_table){.source=source,.va=va,.copy={copy[0],copy[1]},
-                              .level=(uint16_t)level,.parent=(uint16_t)parent,.slot=(uint16_t)slot};
+    t->source=source;t->va=va;
+    for(unsigned w=0;w<HW_WALK_VARIANTS;w++)t->copy[w]=copy[w];
+    t->level=(uint16_t)level;t->parent=(uint16_t)parent;t->slot=(uint16_t)slot;t->pad=0;
     return (int)r->count++;
 }
 /* The guest path to va: path[level] for levels 0..3 (table addresses). The
@@ -305,7 +327,7 @@ static inline int hw_walk_prepare(const struct hw_walk_ops *o,struct hw_walk_roo
     }
     if(!filled) {
         for(unsigned n=first;n<r->count;n++)
-            for(unsigned w=0;w<2;w++)o->release(o->ctx,r->t[n].copy[w]);
+            for(unsigned w=0;w<HW_WALK_VARIANTS;w++)o->release(o->ctx,r->t[n].copy[w]);
         r->count=first;return 0;
     }
     for(unsigned level=1;level<4;level++) {
@@ -357,19 +379,16 @@ static inline int hw_walk_prune(const struct hw_walk_ops *o,struct hw_walk_root 
     }
     int released=0;uint16_t map[HW_WALK_TABLES];unsigned kept=0;
     for(unsigned n=0;n<r->count;n++) {
-        if(!alive[n]) {pages[released++]=r->t[n].copy[0];pages[released++]=r->t[n].copy[1];continue;}
+        if(!alive[n]) {
+            for(unsigned w=0;w<HW_WALK_VARIANTS;w++)pages[released++]=r->t[n].copy[w];
+            continue;
+        }
         map[n]=(uint16_t)kept;
         struct hw_walk_table t=r->t[n];
         if(n)t.parent=map[t.parent];
-        /* Field by field through a volatile pointer, moving down: no memmove
-         * call in the monitor, and no uint64_t view of the struct. That
-         * type-punned read let -Os (the monitor's level) load the words
-         * before the remapped parent was stored, so the copies kept their old
-         * parent index (installed-fresh-20261018-v55: record 1's level-3
-         * copies named themselves as parent and the next UNMAP_TABLE's prune
-         * refused, SPTM_SHADOW_FAILED). */
         volatile struct hw_walk_table *to=&r->t[kept++];
-        to->source=t.source;to->va=t.va;to->copy[0]=t.copy[0];to->copy[1]=t.copy[1];
+        to->source=t.source;to->va=t.va;
+        for(unsigned w=0;w<HW_WALK_VARIANTS;w++)to->copy[w]=t.copy[w];
         to->level=t.level;to->parent=t.parent;to->slot=t.slot;to->pad=t.pad;
     }
     r->count=kept;
@@ -398,7 +417,7 @@ static inline int hw_walk_scan(const struct hw_walk_ops *o,struct hw_walk_root *
             if(type!=SPTM_MAC_PAGE_TABLE ||
                !hw_walk_scan(o,r,d&PT_OA_MASK,level+1,va,tables,mark,arg))return 0;
         } else if(!hw_walk_leaf_bits_ok(d))return 0;
-        else if(sprr_pte_class(d)==9) {
+        else if(sprr_dynamic_user_class(d)) {
             if(!mark || !mark(o,r,va,arg))return 0;
         } else if(!sprr_fixed_native_leaf(d))return 0;
     }
@@ -430,10 +449,10 @@ static inline int hw_walk_verify(const struct hw_walk_ops *o,struct hw_walk_root
         const struct hw_walk_table *t=&r->t[n];
         if(!t->source || (t->source&4095) || t->level>3 || hw_walk_copied(r,t->source)!=(int)n)
             return 0;
-        for(unsigned w=0;w<2;w++) {
+        for(unsigned w=0;w<HW_WALK_VARIANTS;w++) {
             uint64_t pa=t->copy[w];
             if(!pa || (pa&4095) || hw_walk_copied(r,pa)>=0)return 0;
-            for(unsigned k=0;k<r->count;k++)for(unsigned e=0;e<2;e++)
+            for(unsigned k=0;k<r->count;k++)for(unsigned e=0;e<HW_WALK_VARIANTS;e++)
                 if((k!=n || e!=w) && r->t[k].copy[e]==pa)return 0;
         }
         if(n) {
@@ -446,7 +465,7 @@ static inline int hw_walk_verify(const struct hw_walk_ops *o,struct hw_walk_root
         for(unsigned i=0;i<512;i++) {
             uint64_t d,copy,want;
             if(o->read(o->ctx,t->source+8UL*i,&d))return 0;
-            for(unsigned w=0;w<2;w++)
+            for(unsigned w=0;w<HW_WALK_VARIANTS;w++)
                 if(!hw_walk_decode(r,n,d,i,w,&want) || o->read(o->ctx,t->copy[w]+8UL*i,&copy) ||
                    copy!=want)return 0;
         }
@@ -461,7 +480,7 @@ static inline int hw_walk_verify(const struct hw_walk_ops *o,struct hw_walk_root
 static inline void hw_walk_release(const struct hw_walk_ops *o,struct hw_walk_root *r)
 {
     for(unsigned n=0;n<r->count && n<HW_WALK_TABLES;n++)
-        for(unsigned w=0;w<2;w++)if(r->t[n].copy[w])o->release(o->ctx,r->t[n].copy[w]);
+        for(unsigned w=0;w<HW_WALK_VARIANTS;w++)if(r->t[n].copy[w])o->release(o->ctx,r->t[n].copy[w]);
     r->count=0;
 }
 static inline void hw_walk_unindex(struct hw_walk_state *st,unsigned record)
@@ -508,16 +527,24 @@ static inline struct hw_walk_root *hw_walk_attach(struct hw_walk_state *st,const
     struct hw_walk_root *r=&st->roots[record];
     *r=(struct hw_walk_root){.entry={.root=root,.asid=asid,.format=1,.flags=flags,.valid=1},
         .umprr=((uint64_t)(flags&8)<<15)|((uint64_t)(flags&1)<<11),.index=record};
-    /* A root without UMPRR18 runs raw: it must hold no class 9 at all (a flag
-     * cleared by CONFIGURE_ROOT after TPRO leaves were stored, say). */
-    int tpro=!!(flags&SPTM_MAC_ROOT_FLAG_UMPRR18);
+    /* Under SNAP_USER_JIT, every format-1 root may gain UMPRR11 later via
+     * CONFIGURE_ROOT while active on multiple CPUs; pre-allocating its 4 L0
+     * copies avoids cross-CPU TTBR0 rewrites. Without SNAP_USER_JIT, only
+     * UMPRR18 roots allocate copies and raw roots must hold no dynamic leaves. */
+#if SNAP_USER_JIT
+    int dynamic=1;
+    int has_dyn=!!(flags&(SPTM_MAC_ROOT_FLAG_UMPRR18|SPTM_MAC_ROOT_FLAG_UMPRR11));
+#else
+    int dynamic=!!(flags&SPTM_MAC_ROOT_FLAG_UMPRR18);
+    int has_dyn=dynamic;
+#endif
     unsigned tables=0;
-    if((tpro && (hw_walk_add(o,r,root,0,0,0xffff,0)!=0 || !hw_walk_translate(o,r,0,0,511,0))) ||
-       !hw_walk_scan(o,r,root,0,0,&tables,tpro ? hw_walk_mark_prepare : 0,0)) {
+    if((dynamic && (hw_walk_add(o,r,root,0,0,0xffff,0)!=0 || !hw_walk_translate(o,r,0,0,511,0))) ||
+       !hw_walk_scan(o,r,root,0,0,&tables,has_dyn ? hw_walk_mark_prepare : 0,0)) {
         hw_walk_release(o,r);*r=(struct hw_walk_root){0};r->index=record;
         st->stats.refused++;return 0;
     }
-    if(tpro)st->stats.discovered+=r->count-1;
+    if(dynamic)st->stats.discovered+=r->count-1;
     unsigned i=hw_walk_hash(root);
     while(st->index[i])i=(i+1)&(HW_WALK_INDEX-1);
     __atomic_store_n(&st->index[i],(uint16_t)(record+1),__ATOMIC_RELEASE);  /* the record first */
@@ -640,12 +667,12 @@ static inline int hw_walk_after_change(const struct hw_walk_ops *o,struct hw_wal
 static inline int hw_walk_after_unlink(const struct hw_walk_ops *o,struct hw_walk_root *r,
     uint64_t va,uint64_t size,const struct hw_walk_tlb *t,struct hw_walk_stats *s)
 {
-    uint64_t pages[2*HW_WALK_TABLES];int dropped=0;
+    uint64_t pages[HW_WALK_VARIANTS*HW_WALK_TABLES];int dropped=0;
     if(!hw_walk_after_add(o,r,va,size,s))return 0;
     if(r->count && (dropped=hw_walk_prune(o,r,pages))<0)return 0;
     t->range(t->ctx,0,0);
     for(int i=0;i<dropped;i++)o->release(o->ctx,pages[i]);
-    s->pruned+=(unsigned)dropped/2u;
+    s->pruned+=(unsigned)dropped/HW_WALK_VARIANTS;
     return 1;
 }
 
@@ -659,7 +686,7 @@ static inline int hw_walk_after_unlink(const struct hw_walk_ops *o,struct hw_wal
  * declines to the token path. */
 struct hw_walk_fine_counts {uint64_t refreshes,refreshed;};
 static inline int hw_walk_fine_prepare_leaf(const struct hw_walk_root *r,unsigned shift,uint64_t pte)
-{return r && shift==12 && sprr_pte_class(pte)!=9;}
+{return r && shift==12 && !sprr_dynamic_user_class(pte);}
 static inline int hw_walk_fine_prepare_unmap(const struct hw_walk_root *r,unsigned shift)
 {return r && shift==12;}
 /* hw_walk_after_add, counters out (MAP_PAGE's fresh leaf: nothing to invalidate). */
@@ -693,7 +720,7 @@ static inline int hw_walk_fine_after_change(const struct hw_walk_ops *o,struct h
  * before any store, so the call declines to the token path. */
 static inline int hw_walk_fine_prepare_update(const struct hw_walk_root *r,unsigned shift,
                                               uint64_t old,uint64_t next)
-{return r && shift==12 && (sprr_pte_class(next)!=9 || sprr_pte_class(old)==9);}
+{return r && shift==12 && (!sprr_dynamic_user_class(next) || sprr_dynamic_user_class(old));}
 static inline int hw_walk_fine_after_update(const struct hw_walk_ops *o,struct hw_walk_root *r,
     uint64_t va,uint64_t size,int invalidate,const struct hw_walk_tlb *t,struct hw_walk_fine_counts *n)
 {
@@ -719,7 +746,8 @@ static inline int hw_s2_retype_action(unsigned old,unsigned next)
     int a=hw_s2_protected_type(old),b=hw_s2_protected_type(next);
     return a==b ? -1 : b;
 }
-#define HW_S2_TREES 6u
+#include "cpu.h"
+#define HW_S2_TREES GUEST_CPU_COUNT
 /* A guest-RAM identity leaf (page or block) as stage2_build writes one:
  * normal memory, RO or RW, executable (no XN: never a monitor range). */
 static inline int hw_s2_ram_leaf(uint64_t d,uint64_t base)

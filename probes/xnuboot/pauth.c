@@ -134,6 +134,7 @@ static void lean_fgt_restore(struct context *c, struct vcpu *v)
 #endif
 
 struct pauth_batch_native { struct pauth_key_pair keys[PAUTH_KEYS]; };
+#if !SNAP_NATIVE_PAUTH_BATCH || !SNAP_FAST_PAUTH_CALLS
 static int pauth_batch_native_sign(void *opaque,const struct pauth_batch_entry *entry,
                                    uint64_t tbi,uint64_t tbid,uint64_t *out)
 {
@@ -147,6 +148,29 @@ static int pauth_batch_native_sign(void *opaque,const struct pauth_batch_entry *
     if(ok)*out=result.signed_pointer;
     aes_clear(&request,sizeof(request));return ok;
 }
+#endif
+
+#if SNAP_NATIVE_PAUTH_BATCH
+static int pauth_batch_native_sign_many(void *opaque,const struct pauth_batch_entry *entries,
+                                        uint64_t count,uint64_t tbi,uint64_t tbid,
+                                        uint64_t *out,uint64_t *failed_index)
+{
+    struct pauth_batch_native *ctx=opaque;
+    struct pauth_native_batch_request request={
+        entries,count,out,
+        ctx->keys[PAUTH_IA].lo,ctx->keys[PAUTH_IA].hi,
+        ctx->keys[PAUTH_DA].lo,ctx->keys[PAUTH_DA].hi,tbi,tbid
+    };
+    struct pauth_native_batch_result result={0};
+    int error=pauth_native_batch_user(&request,&result);
+    aes_clear(&request,sizeof(request));
+    if(error || result.restored!=PAUTH_NATIVE_BATCH_RESTORED || result.signed_count!=count) {
+        if(failed_index)*failed_index=result.signed_count<count ? result.signed_count : count;
+        return 0;
+    }
+    return 1;
+}
+#endif
 
 static int pauth_pointer_native_sign(void *opaque,const struct pauth_batch_entry *entry,
                                      uint64_t tbi,uint64_t tbid,uint64_t *out)
@@ -202,9 +226,15 @@ static enum sptm_result user_pointer_batch(struct context *c,const struct sptm_m
         aes_clear(&native,sizeof(native));return SPTM_BAD_CONFIG;
     }
     *ran=1;
+#if SNAP_NATIVE_PAUTH_BATCH
+    enum sptm_result result=pauth_batch_sign_many(memory,&c->pauth_batch[v->slot],
+        frame[0],frame[1],scratch->pa,scratch->va,(tcr>>37)&1,(tcr>>51)&1,
+        pauth_batch_native_sign_many,&native);
+#else
     enum sptm_result result=pauth_batch_sign(memory,&c->pauth_batch[v->slot],
         frame[0],frame[1],scratch->pa,scratch->va,(tcr>>37)&1,(tcr>>51)&1,
         pauth_batch_native_sign,&native);
+#endif
     aes_clear(&native,sizeof(native));
     return result;
 }

@@ -41,6 +41,19 @@ static void publish(void *ctx,uint64_t pa,uint64_t size)
     CHECK(!memcmp(f->mem+(SCRATCH-LOW)+512,f->state.input,f->count*24));
     CHECK(!memcmp(f->mem+(SCRATCH-LOW),f->state.output,f->count*8));
 }
+#if SNAP_NATIVE_PAUTH_BATCH
+static int sign_many(void *ctx,const struct pauth_batch_entry *entries,uint64_t count,
+                     uint64_t tbi,uint64_t tbid,uint64_t *out,uint64_t *failed)
+{
+    struct fixture *f=ctx;(void)tbi;(void)tbid;
+    for(uint64_t i=0;i<count;i++) {
+        f->signs++;
+        if(i==f->fail_at) {if(failed)*failed=i;return 0;}
+        out[i]=synthetic(&entries[i]);
+    }
+    return 1;
+}
+#endif
 static struct sptm_memory memory(void)
 {return (struct sptm_memory){.frame_map_pa=META,.frame_low=LOW,.frame_high=LOW+sizeof(f.mem),
     .map=map,.publish=publish,.ctx=&f};}
@@ -61,6 +74,13 @@ static enum sptm_result execute(uint64_t input,uint64_t count,uint64_t tbi,uint6
     struct sptm_memory m=memory();
     return pauth_batch_sign(&m,&f.state,input,count,SCRATCH,SCRATCH_VA,tbi,tbid,sign,&f);
 }
+#if SNAP_NATIVE_PAUTH_BATCH
+static enum sptm_result execute_many(uint64_t input,uint64_t count,uint64_t tbi,uint64_t tbid)
+{
+    struct sptm_memory m=memory();
+    return pauth_batch_sign_many(&m,&f.state,input,count,SCRATCH,SCRATCH_VA,tbi,tbid,sign_many,&f);
+}
+#endif
 static void unchanged(void)
 {CHECK(!f.publishes);CHECK(!memcmp(f.before,f.mem+(SCRATCH-LOW),sizeof(f.before)));}
 int main(int argc,char **argv)
@@ -78,6 +98,14 @@ int main(int argc,char **argv)
             puts("");
         }
     }
+#if SNAP_NATIVE_PAUTH_BATCH
+    setup(LOW+0x10,64);
+    CHECK(execute_many(f.input,f.count,0,0)==SPTM_OK);
+    CHECK(f.signs==64 && f.publishes==1 && f.state.sign_calls==64 && f.state.restored_calls==64);
+    setup(LOW+0x10,64);f.fail_at=31;
+    CHECK(execute_many(f.input,f.count,0,0)==SPTM_SHADOW_FAILED);
+    CHECK(!f.publishes && f.state.failed_index==31);
+#endif
     for(unsigned type=0;type<256;type++) {
         setup(LOW+16,64);f.meta[2]=(uint8_t)type;
         int accepted=type==11 || type==35;

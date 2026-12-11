@@ -90,7 +90,7 @@ int adreno_guest_fill32(const struct adreno_ops *ops, const struct adreno_params
         at += bytes;
     }
     error = ADRENO_E_CX;
-    if (!(READ(ops, ADRENO_CX_CFG_GDSCR) & (1u << 16))) goto out;
+    if (!(READ(ops, ADRENO_CX_CFG_GDSCR) & ADRENO_CX_ON_MASK)) goto out;
     error = ADRENO_E_GX;
     if (READ(ops, ADRENO_GMU_PWR_CLK_STATUS) & 3u) goto out;
     error = ADRENO_E_HALT;

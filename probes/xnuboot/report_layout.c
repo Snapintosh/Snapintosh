@@ -681,11 +681,12 @@ _Static_assert((ADRENO_WINDOW_END >> 25) <= 64 * DWC_PIN_WORDS, "the pin bitmap 
  * bytes << 32, at a fixed place: below the 98 words just under the thermal
  * block that SNAP_FAST_IPI's record (compat/fast-ipi.h) takes when it is on.
  * Every chained record must end before it. tools/perf_counters.py decode_dart_memo. */
+#define FAST_IPI_SLOT_WORDS (2 + GUEST_CPU_COUNT * 16)
 #define DART_MEMO_STATS_WORDS (sizeof(struct sptm_dart_memo_stats)/8)
-#define OUT_DART_MEMO (OUT_THERMAL - 98 - 3 - DART_MEMO_STATS_WORDS)
+#define OUT_DART_MEMO (OUT_THERMAL - FAST_IPI_SLOT_WORDS - 3 - DART_MEMO_STATS_WORDS)
 #define DART_MEMO_MAGIC UINT64_C(0x314d454d54524144)   /* "DARTMEM1" */
 #if SNAP_FAST_IPI
-_Static_assert(OUT_FAST_IPI == OUT_THERMAL - 98, "the fast IPI record's slot");
+_Static_assert(OUT_FAST_IPI == OUT_THERMAL - FAST_IPI_SLOT_WORDS, "the fast IPI record's slot");
 #endif
 _Static_assert(OUT_EARLY_STOP+EARLY_STOP_STATE_WORDS<=OUT_DART_MEMO,"DART memo report overlap");
 #if SNAP_FAST_EL0_SYSREG || SNAP_SERVICE_SUBCLASS
@@ -732,7 +733,7 @@ _Static_assert(OUT_TOKEN_TRIM+2+TOKEN_TRIM_WORDS==OUT_DART_MEMO,"the token-trim 
  * flight bytes << 32 | ADRENO_IB_POLL_DIVISOR, at a fixed place just below the token-trim slot (its 18 words, used
  * or not), so it does not move with the records chained above; each of them must end before it.
  * tools/perf_counters.py decode_ib_async. */
-#define OUT_IB_ASYNC (OUT_THERMAL - 98 - 3 - 8 - 2 - 16 - 2 - ADRENO_IB_FLIGHT_WORDS)
+#define OUT_IB_ASYNC (OUT_DART_MEMO - 2 - 16 - 2 - ADRENO_IB_FLIGHT_WORDS)
 #define IB_ASYNC_MAGIC UINT64_C(0x31434e5953414249)   /* "IBASYNC1" */
 _Static_assert(OUT_EARLY_STOP+EARLY_STOP_STATE_WORDS<=OUT_IB_ASYNC,"IB async report overlap");
 #if SNAP_FAST_EL0_SYSREG || SNAP_SERVICE_SUBCLASS
@@ -764,7 +765,11 @@ _Static_assert(OUT_IB_ASYNC+2+ADRENO_IB_FLIGHT_WORDS+2+16==OUT_DART_MEMO,"the IB
  * at a fixed place just below the IB async slot (used or not); each chained
  * record must end before it. tools/perf_counters.py decode_view_reclaim. */
 #define VIEW_RECLAIM_WORDS 6u
-#define OUT_VIEW_RECLAIM (OUT_THERMAL - 98 - 3 - 8 - 2 - 16 - 2 - 36 - 2 - VIEW_RECLAIM_WORDS)
+#if SNAP_ADRENO_IB_ASYNC
+#define OUT_VIEW_RECLAIM (OUT_IB_ASYNC - 2 - VIEW_RECLAIM_WORDS)
+#else
+#define OUT_VIEW_RECLAIM (OUT_DART_MEMO - 2 - VIEW_RECLAIM_WORDS)
+#endif
 #define VIEW_RECLAIM_MAGIC UINT64_C(0x314c435257454956)   /* "VIEWRCL1" */
 _Static_assert(OUT_EARLY_STOP+EARLY_STOP_STATE_WORDS<=OUT_VIEW_RECLAIM,"view reclaim report overlap");
 #if SNAP_FAST_EL0_SYSREG || SNAP_SERVICE_SUBCLASS
@@ -784,5 +789,25 @@ _Static_assert(OUT_GUEST_NET+2+GUEST_NET_LINK_WORDS+GUEST_NET_VIEW_WORDS<=OUT_VI
 #endif
 #if SNAP_ADRENO_IB_ASYNC
 _Static_assert(OUT_VIEW_RECLAIM+2+VIEW_RECLAIM_WORDS==OUT_IB_ASYNC,"the view reclaim record ends at the IB async slot");
+#endif
+#endif
+#if SNAP_SP11_CPU_START_ACK
+/* The opt-in CPU-start acknowledge (compat/cpu-start-ack.h). Its event: a 32-bit store to the PMGR CPU-start block was taken and ignored, no CPU started: a = the register's
+ * offset (4, 8 or 12), b = the 32-bit value written, c = this store's number (1 is the first); pc = the guest store. Only the first CPU_START_ACK_FIRST are logged. */
+#define EV_CPU_START_ACK 61
+/* Its record: "CPUACK01", a word of struct size << 32 | version, then the struct's 22 words, in the otherwise unused words after the thermal report where the DVFS record
+ * would sit. Written by xnuboot_report at its normal return, zero acknowledged stores included, so that the magic tells "built with the acknowledge, nothing taken" from
+ * "built without it" (the window is zero before the call). Not written by its two early returns (ownership quarantine, GPU terminal): the window is partial then. */
+#if SNAP_CPU_DVFS || SNAP_GPU_DVFS
+#error "the CPU-start acknowledge record takes the report words after the thermal report, which the DVFS record uses"
+#endif
+#define OUT_CPU_START_ACK (OUT_THERMAL + A16_THERMAL_REPORT_WORDS)
+_Static_assert(OUT_CPU_START_ACK + CPU_START_ACK_REPORT_WORDS <= (0x10000-16)/8, "the CPU-start acknowledge record must fit the report reservation");
+#if SNAP_EVIDENCE_RING
+/* The evidence ring's summary (compat/evidence-ring.h evr_summary): EVR_SUMMARY_WORDS words right after the CPU-start acknowledge's block, which this gate requires. The ring itself
+ * is in the work area, not here: this block is only what the report page can say, and it exists only when the monitor reported. Written by xnuboot_report at its normal return
+ * (after the final record), so that "EVRSUM01" tells a build with the ring from one without (the window is zero before the call). The window's other words are untouched. */
+#define OUT_EVIDENCE (OUT_CPU_START_ACK + CPU_START_ACK_REPORT_WORDS)
+_Static_assert(OUT_EVIDENCE + EVR_SUMMARY_WORDS <= (0x10000-16)/8, "the evidence summary must fit the report reservation");
 #endif
 #endif

@@ -58,6 +58,30 @@ int sptm_mac_switch_root_hit(const struct sptm_memory *m,
     volatile uint8_t *meta=metadata(m,root);
     if(!root_header(m,meta,&g))return 0;
     unsigned flags=(unsigned)get(meta+10,2),asid=(unsigned)get(meta+4,2),format=meta[12];
+#if SNAP_SAME_ROOT_FAST
+    /* A switch to the already-installed root is a true no-op only while all
+     * root-reset permissions still have their exact values. Mutable UPERM/
+     * PPERM state (TPRO/JIT or write permission) keeps the full installation
+     * path, as does every register value outside the verified reset tuple. */
+    if(old==root) {
+        const struct sprr_state *live=&s->sprr[cpu];
+        uint64_t expected_umprr=((uint64_t)(flags&8)<<15)|((uint64_t)(flags&1)<<11);
+        /* The ordinary cache-hit path below samples root identity through
+         * skip_hit_validation. Preserve that audit before returning: a
+         * redundant same-root switch must not starve root validation. */
+        if(!b->skip_hit_validation || !b->skip_hit_validation(b->ctx))return 0;
+        if(live->uperm==SPRR_UPERM_INITIAL &&
+           live->pperm==SPRR_PPERM_INITIAL &&
+           live->umprr==expected_umprr &&
+           live->pmprr==SPRR_PMPRR_INITIAL) {
+            sprr_count(&s->sprr[cpu].resets);
+            __atomic_store_n(&s->active[cpu],root,__ATOMIC_RELEASE);
+            __atomic_fetch_add(&s->switches,1,__ATOMIC_RELAXED);
+            __atomic_fetch_add(&s->user_switches,1,__ATOMIC_RELAXED);
+            return 1;
+        }
+    }
+#endif
 #if SNAP_FINE_SWITCH_HW
     /* SNAP_FINE_SWITCH_HW: sptm_mac_switch_root's hardware-walk branch, for
      * a root whose record already exists. The owner's hook answers as

@@ -28,9 +28,26 @@
 #define I2C_INPUT_MAGIC        0x3143324950414e53ULL
 #define I2C_INPUT_F_KEYBOARD   1u   /* ECKB/QTEC0001, IC20 (QUP_2_SE_3), address 0x15 */
 #define I2C_INPUT_F_TOUCHPAD   2u   /* TCPD/ASUF1209, I2C1 (Linux i2c0), address 0x15 */
+#if SNAP_PLATFORM_SP11
+/* Surface Pro 11 (Hamoa): slot 0 is GENI SE2 carrying SAM Type Cover keyboard +
+ * touchpad over UART2 (4 Mbaud). With opt-in SNAP_SP11_BT_UART=1, slot 1 opens
+ * the single 4 KiB GENI SE6 page (UART14, 0x00A98000) for WCN7850 Bluetooth. */
+#define I2C_INPUT_KEYBOARD_PA  0x00B88000ULL   /* SP11 DSDT UAR3 (QUP_0_SE_2) */
+#ifndef SNAP_SP11_BT_UART
+#define SNAP_SP11_BT_UART      0
+#endif
+#if SNAP_SP11_BT_UART
+#define I2C_INPUT_TOUCHPAD_PA  0x00A98000ULL   /* SP11 DSDT BTH0 -> UR15 (QUP_1_SE_6) */
+#define I2C_INPUT_F_ALL        (I2C_INPUT_F_KEYBOARD | I2C_INPUT_F_TOUCHPAD)
+#else
+#define I2C_INPUT_TOUCHPAD_PA  0x00B88000ULL
+#define I2C_INPUT_F_ALL        I2C_INPUT_F_KEYBOARD
+#endif
+#else
 #define I2C_INPUT_F_ALL        (I2C_INPUT_F_KEYBOARD | I2C_INPUT_F_TOUCHPAD)
 #define I2C_INPUT_KEYBOARD_PA  0x0088C000ULL   /* A16 DSDT IC20 _CRS; glymur.dtsi i2c19 */
 #define I2C_INPUT_TOUCHPAD_PA  0x00B80000ULL   /* A16 DSDT I2C1 _CRS; glymur.dtsi i2c0 */
+#endif
 #define I2C_INPUT_PAGE         0x1000ULL
 #define I2C_INPUT_STAGE2_MAX   2u
 #define I2C_INPUT_PARAMS_WORDS 6

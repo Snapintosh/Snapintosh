@@ -49,7 +49,7 @@ static void invalidate(const struct adreno_ops *o, uint64_t pa, uint64_t size)
 #define NOW(o)         ((o)->now((o)->ctx))
 #endif
 
-#define CX_ON(o)  (RD(o, ADRENO_CX_CFG_GDSCR) & (1u << 16))
+#define CX_ON(o)  (RD(o, ADRENO_CX_CFG_GDSCR) & ADRENO_CX_ON_MASK)
 #define GX_ON(o)  (!(RD(o, ADRENO_GMU_PWR_CLK_STATUS) & 3u))
 #define CB(o, r)  RD(o, ADRENO_CB0 + (r))
 /* The mirror's level-3 entries form one array: 2 MiB-aligned direct mapping. */
@@ -161,6 +161,12 @@ int adreno_adopt(const struct adreno_ops *o, const struct adreno_params *p,
     if (!CX_ON(o)) goto out;
     e = ADRENO_E_GX;
     if (!GX_ON(o)) goto out;
+#if SNAP_ADRENO_A7XX
+    /* SP11 E3c/E6: GMU HFI must be ready (bit 0) and SECVID cleared to non-secure (zap-less). */
+    if (!(RD(o, ADRENO_GMU_HFI_CTRL_STATUS) & 1u)) goto out;
+    e = ADRENO_E_SQE;
+    if (RD(o, ADRENO_RBBM_SECVID_TRUST_CNTL) & 1u) goto out;
+#endif
     /* A GX-side halt a previous quiesce left (it holds until the next q1n1
      * hw_init): the CP could not fetch a fence, nor a guest ring. */
     e = ADRENO_E_HALT;
@@ -569,7 +575,9 @@ int adreno_fault_poll(const struct adreno_ops *o, struct adreno_state *s)
 
 int adreno_smc_allowed(uint64_t fid, uint64_t x1, uint64_t x2, uint64_t x3)
 {
+#if !SNAP_ADRENO_A7XX
     if (fid == ADRENO_SMC_GPU_INIT) return x1 == 1 && x2 && !(x2 & ~0xfUL) && !x3;
+#endif
     if (fid == ADRENO_SMC_CP_APERTURE)
         return x1 == 4 && x2 == ADRENO_SMC_APERTURE_CB0 && x3 == ADRENO_SMC_FILL;
     return 0;

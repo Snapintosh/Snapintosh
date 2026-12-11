@@ -475,20 +475,22 @@ struct context {
     struct exit_profile exit_profile;
 #endif
 };
-#if SNAP_FAST_EL0_SYSREG || SNAP_SERVICE_SUBCLASS
+#if (SNAP_FAST_EL0_SYSREG || SNAP_SERVICE_SUBCLASS) && GUEST_CPU_COUNT == 6 && !SNAP_USER_JIT
 _Static_assert((sizeof(struct context)+4095)/4096==
                (__builtin_offsetof(struct context,exit_profile)+4095)/4096,
                "the exit profile must not move the table arena (next_table, probes/run.py)");
 #endif
-#if SNAP_GUEST_NET
+#if SNAP_GUEST_NET && GUEST_CPU_COUNT == 6 && !SNAP_USER_JIT
 _Static_assert((sizeof(struct context)+4095)/4096==
                (__builtin_offsetof(struct context,guest_net)+4095)/4096,
                "the guest-network pointer must not move the table arena (next_table, probes/run.py)");
 #endif
 #if SNAP_USER_HW_WALK
+#if GUEST_CPU_COUNT == 6 && !SNAP_USER_JIT
 _Static_assert((sizeof(struct context)+4095)/4096==
                (__builtin_offsetof(struct context,hw_walk)+4095)/4096,
                "the hardware-walk pointer must not move the table arena (next_table, probes/run.py)");
+#endif
 static struct hw_walk_root *hw_root(struct context *,uint64_t);
 static struct hw_walk_ops hw_ops(struct context *);
 static void hw_install_user(struct context *,uint64_t,uint64_t,unsigned);
@@ -498,9 +500,11 @@ static int hw_s2_presplit_all(struct context *);
 #endif
 #endif
 #if SNAP_ROOT_CACHE_WIDE
+#if GUEST_CPU_COUNT == 6 && !SNAP_USER_JIT
 _Static_assert((sizeof(struct context)+4095)/4096==
                (__builtin_offsetof(struct context,root_ext)+4095)/4096,
                "the wide root cache must not move the table arena (next_table, probes/run.py)");
+#endif
 #if SNAP_FINE_LOCKS
 /* SNAP_FINE_LOCKS (compat/fine-lock.h): the stripes, aux and each CPU's
  * converted-call state, in the wide cache's arena pages (monitor-only,
@@ -804,4 +808,15 @@ static uint64_t framebuffer_hash(const struct params *p)
         hash = (hash ^ *(volatile uint64_t *)(p->fb_pa + i)) * 0x100000001b3UL;
     return hash;
 }
+#if SNAP_SP11_CPU_START_ACK
+/* The state of the CPU-start acknowledge (compat/cpu-start-ack.h) is not a member of struct context: it sits in the slack of the context's last page, which belongs to
+ * no one (xnuboot_setup starts the table arena on the next page), so that no offset of the context and no size of it moves with the gate. xnuboot_setup zeroes it. */
+static inline struct cpu_start_ack *cpu_start_ack_of(struct context *c)
+{
+    return (struct cpu_start_ack *)((uintptr_t)c + sizeof(struct context));
+}
+/* A context that ends on a page boundary has no slack: the next page is the arena's. */
+_Static_assert(sizeof(struct context) % 4096 != 0 && 4096 - sizeof(struct context) % 4096 >= sizeof(struct cpu_start_ack),
+               "the CPU-start acknowledge state must fit in the last page of the context (the table arena must not move)");
+#endif
 

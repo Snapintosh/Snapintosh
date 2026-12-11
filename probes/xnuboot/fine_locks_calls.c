@@ -38,7 +38,14 @@ static int fine_map_page(struct context *c,uint64_t *frame,uint64_t scratch,stru
     struct sptm_memory memory=fine_memory(c);
     struct sptm_user_backend backend={0};
     uint64_t result=0;
+#if SNAP_FINE_SHARED_HW
+    int shared_hw=fine_shared_hw_root(c,root_pa);
+    if(!(shared_hw ? fine_shared_hw_backend(c,root_pa,&backend) : fine_user_backend(c,root_pa,&backend))) {
+        s->reason=FINE_NO_ROOT;return FINE_DECLINE;
+    }
+#else
     if(!fine_user_backend(c,root_pa,&backend)) {s->reason=FINE_NO_ROOT;return FINE_DECLINE;}
+#endif
     /* A cached root no CPU runs: inactive_map_keep's mirror/invalidation
      * decision rewrites the cache, a token-path structure. */
     if(!backend.active_refs && user_cached(c,root_pa)) {s->reason=FINE_NO_INACTIVE;return FINE_DECLINE;}
@@ -66,7 +73,14 @@ static int fine_unmap_region(struct context *c,uint64_t *frame,uint64_t scratch,
 {
     struct sptm_memory memory=fine_memory(c);
     struct sptm_user_backend user={0};
+#if SNAP_FINE_SHARED_HW
+    int shared_hw=fine_shared_hw_root(c,frame[0]);
+    if(!(shared_hw ? fine_shared_hw_backend(c,frame[0],&user) : fine_user_backend(c,frame[0],&user))) {
+        s->reason=FINE_NO_ROOT;return FINE_DECLINE;
+    }
+#else
     if(!fine_user_backend(c,frame[0],&user)) {s->reason=FINE_NO_ROOT;return FINE_DECLINE;}
+#endif
     enum sptm_result r=sptm_mac_unmap_user_region(&memory,&user,frame[0],frame[1],
                                                  frame[2],frame[3],scratch);
     int end=fine_engine_end(c,s,r,EV_UNMAP_FAILED,frame[1],frame[2]);
@@ -119,10 +133,89 @@ static int fine_unmap_disjoint(struct context *c,uint64_t *frame,uint64_t scratc
  * (fine_memory): a leaf whose SH/AttrIndx would change is refused in preflight
  * (SPTM_UNSUPPORTED_OPTIONS before any store), so attr_updates stays empty and
  * the token path's attr_clean_finish has nothing to do. */
+#if SNAP_FINE_HW_TABLES && SNAP_SPTM_FINE_KERNEL
+static int fine_kernel_copied(void *ctx,uint64_t table);
+static void fine_kernel_tlbi(void *ctx,uint64_t va,uint64_t size);
+/* Kernel-root UPDATE_REGION under KL: reuses sptm_mac_update_region_prepare
+ * (c->update_workspace is owned by KL/token), declines before any store if any
+ * touched shadow L3 is view-copied or any SH/AttrIndx clean is requested. */
+__attribute__((noinline))
+static int fine_kernel_update_region(struct context *c,uint64_t *frame,uint64_t scratch,struct fine_call_state *s)
+{
+    const struct params *p=c->params;
+    uint64_t va=frame[1],count=frame[2],templates=frame[3],options=frame[4];
+    if(((p->tcr>>16)&63)!=17 || auxkc_overlaps(&p->auxkc,va,count)) {
+        s->reason=FINE_NO_SHAPE;return FINE_DECLINE;
+    }
+    struct sptm_memory memory=fine_memory(c);
+    struct sptm_update_backend b={.kernel_root=p->ttbr1_root,
+        .shadow_root=vcpu_of(c)->shadow_root,.map_shadow=sptm_shadow_map,.ctx=c,
+        .admit=SNAP_NATIVE_WRITER_ADMISSION ? native_writer_admit_high:0};
+    enum sptm_result r=sptm_mac_update_region_prepare(&memory,&b,&c->update_workspace,
+        frame[0],va,count,templates,options,scratch);
+    if(r)return fine_engine_end(c,s,r,EV_REGION_FAILED,va,options);
+    for(uint64_t n=0;n<count;n++) {
+        const struct sptm_update_entry *e=&c->update_workspace.entries[n];
+        if(e->old==e->next)continue;
+        unsigned cls=sprr_pte_class(e->next);
+        if(cls==2 || cls==4 || cls==9) {s->reason=FINE_NO_SHAPE;return FINE_DECLINE;}
+        for(unsigned j=0;j<4;j++) {
+            uint64_t sh=(uint64_t)(uintptr_t)e->shadow[j];
+            if(!sh || fine_kernel_copied(c,sh&~UINT64_C(4095))) {s->reason=FINE_NO_COPIED;return FINE_DECLINE;}
+        }
+    }
+    volatile uint8_t *previous=memory.map(memory.ctx,scratch,count*8);
+    if(!previous) {s->reason=FINE_NO_ENGINE;return FINE_DECLINE;}
+    int changed=0;
+    for(uint64_t n=0;n<count;n++) {
+        const struct sptm_update_entry *e=&c->update_workspace.entries[n];
+        if(e->old!=e->next) {
+            uint64_t mask=PT_LEAF_ATTRS|PT_LEAF_UPPER;
+            for(unsigned j=0;j<4;j++) {
+                uint64_t sh=(uint64_t)(uintptr_t)e->shadow[j],d=0;
+                if(mem_read(c,sh,&d) || fine_user_live_write(c,sh,(d&~mask)|(e->next&mask))) {
+                    s->result=SPTM_SHADOW_FAILED;s->fail_kind=EV_REGION_FAILED;s->fail_a=va;s->fail_b=options;
+                    return FINE_FATAL;
+                }
+            }
+            if(fine_mem_write(c,e->slot_pa,e->next)) {
+                s->result=SPTM_SHADOW_FAILED;s->fail_kind=EV_REGION_FAILED;s->fail_a=va;s->fail_b=options;
+                return FINE_FATAL;
+            }
+            fine_sptm_publish(c,e->slot_pa,8);
+            changed=1;
+        }
+        *(volatile uint64_t *)(void *)(previous+n*8)=e->old;
+    }
+    fine_sptm_publish(c,scratch,count*8);
+    if(changed)fine_kernel_tlbi(c,va,count*0x4000);
+    sptm_refs_commit(&memory);
+    if(fine_failed(c)) {
+        s->result=SPTM_SHADOW_FAILED;s->fail_kind=EV_REGION_FAILED;s->fail_a=va;s->fail_b=options;
+        return FINE_FATAL;
+    }
+    fine_add(&c->region_calls,1);fine_add(&c->region_entries,count);
+    frame[0]=sptm_update_result(&c->update_workspace,count,options);
+    return FINE_DONE;
+}
+#endif
 static int fine_update_region(struct context *c,uint64_t *frame,uint64_t scratch,struct fine_call_state *s)
 {
+#if SNAP_FINE_HW_TABLES && SNAP_SPTM_FINE_KERNEL
+    if(frame[0]==c->params->ttbr1_root)return fine_kernel_update_region(c,frame,scratch,s);
+#endif
     struct sptm_memory memory=fine_memory(c);
     struct sptm_user_backend user={0};uint64_t result=0;
+#if SNAP_FINE_SHARED_HW
+    if(fine_shared_hw_root(c,frame[0])) {
+        if(!fine_shared_hw_backend(c,frame[0],&user)) {s->reason=FINE_NO_ROOT;return FINE_DECLINE;}
+        enum sptm_result r=sptm_mac_update_shared_region(&memory,&user,frame[0],frame[1],frame[2],
+            frame[3],frame[4],scratch,&result,&c->shared_regions_updates[vcpu_of(c)->slot]);
+        int end=fine_engine_end(c,s,r,EV_REGION_FAILED,frame[1],frame[4]);
+        if(end!=FINE_DONE)return end;
+        frame[0]=result;return FINE_DONE;
+    }
+#endif
     if(!fine_user_backend(c,frame[0],&user)) {s->reason=FINE_NO_ROOT;return FINE_DECLINE;}
     enum sptm_result r=sptm_mac_update_user_region(&memory,&user,frame[0],frame[1],frame[2],
         frame[3],frame[4],scratch,&result,&c->user_regions[vcpu_of(c)->slot]);
@@ -182,18 +275,133 @@ static int fine_hw_s2_frame(struct context *c,uint64_t frame,int ro)
     return 1;
 }
 #endif
+#if SNAP_FINE_RETYPE_EXT
+static int fine_kernel_copied(void *ctx,uint64_t table);
+static void fine_kernel_tlbi(void *ctx,uint64_t va,uint64_t size);
+static int fine_retype_needs_kernel(uint64_t old,uint64_t next)
+{
+    if(old==SPTM_MAC_DEFAULT && (next==SPTM_MAC_USER_TPRO || next==SPTM_MAC_USER_EXEC
+#if SNAP_USER_JIT
+        || next==SPTM_MAC_USER_JIT
+#endif
+        ))return 1;
+    if(next==SPTM_MAC_DEFAULT && (old==SPTM_MAC_USER_TPRO || old==SPTM_MAC_USER_EXEC
+#if SNAP_USER_JIT
+        || old==SPTM_MAC_USER_JIT
+#endif
+        ))return 1;
+    return 0;
+}
+/* Runs under KL + exclusive frame lock on pa (L1 < L1.5): verifies aperture
+ * shadow leaves are class3 and unmodified, then updates memo & counters. */
+static int fine_retype_user_tpro(void *ctx,uint64_t pa,uint64_t old_type,uint64_t new_type)
+{
+    struct context *c=ctx;const struct params *p=c->params;
+    struct sptm_memory m=fine_memory(c);
+    struct sptm_update_backend b={.kernel_root=p->ttbr1_root,
+        .shadow_root=c->vcpus[0].shadow_root,.map_shadow=sptm_shadow_map,.ctx=c,
+        .admit=SNAP_NATIVE_WRITER_ADMISSION ? native_writer_admit_high:0};
+    struct sptm_aperture a=xnu_aperture(c);struct sptm_moved moved=xnu_moved(c);
+    struct sptm_papt_change change;
+    if(sptm_papt_prepare(&m,&b,&a,&moved,pa,old_type,new_type,&change)!=SPTM_OK)return 0;
+    for(unsigned i=0;i<change.count;i++)
+        if(change.leaf[i].before!=change.leaf[i].after ||
+           sprr_pte_class(change.leaf[i].after)!=3)return 0;
+#if SNAP_ROOT_VALIDATE_MEMO
+    fine_aux_lock(c);
+    sptm_root_memo_retype(&c->root_memo,
+        m.map(m.ctx,m.frame_map_pa+((pa-m.frame_low)>>14)*16,16));
+    fine_aux_unlock(c);
+#endif
+    fine_add(new_type==SPTM_MAC_USER_TPRO ? &c->user_tpro_protects : &c->user_tpro_releases,1);
+    return 1;
+}
+/* Shared helper for DEFAULT <-> USER_EXEC and DEFAULT <-> USER_JIT under KL +
+ * exclusive frame lock: declines before any store if any aperture L3 shadow
+ * table is copied by a kernel view, otherwise updates canonical shadow + guest
+ * aperture live and completes all-VMID TLBI (+ IC IALLUIS on protect). */
+__attribute__((noinline))
+static int fine_retype_user_aperture(struct context *c,uint64_t pa,uint64_t old_type,uint64_t new_type)
+{
+    const struct params *p=c->params;
+    struct sptm_memory m=fine_memory(c);
+    struct sptm_update_backend b={.kernel_root=p->ttbr1_root,
+        .shadow_root=c->vcpus[0].shadow_root,.map_shadow=sptm_shadow_map,.ctx=c,
+        .admit=SNAP_NATIVE_WRITER_ADMISSION ? native_writer_admit_high:0};
+    struct sptm_aperture a=xnu_aperture(c);struct sptm_moved moved=xnu_moved(c);
+    struct sptm_papt_change change;
+    if(sptm_papt_prepare(&m,&b,&a,&moved,pa,old_type,new_type,&change)!=SPTM_OK)return 0;
+    for(unsigned i=0;i<change.count;i++) {
+        if(sprr_pte_class(change.leaf[i].after)==9)return 0;
+        for(unsigned n=0;n<4;n++) {
+            uint64_t sh=(uint64_t)(uintptr_t)change.leaf[i].shadow[n];
+            if(!sh || fine_kernel_copied(c,sh&~UINT64_C(4095)))return 0;
+        }
+    }
+    for(unsigned i=0;i<change.count;i++) {
+        const struct sptm_papt_leaf *l=&change.leaf[i];
+        uint64_t mask=PT_LEAF_ATTRS|PT_LEAF_UPPER;
+        for(unsigned n=0;n<4;n++) {
+            uint64_t sh=(uint64_t)(uintptr_t)l->shadow[n],d=0;
+            if(mem_read(c,sh,&d) || fine_user_live_write(c,sh,(d&~mask)|(l->after&mask)))return 0;
+        }
+        if(fine_mem_write(c,l->guest_pa,l->after))return 0;
+        fine_sptm_publish(c,l->guest_pa,8);
+        fine_kernel_tlbi(c,l->va,SPTM_MAC_FRAME_SIZE);
+    }
+    if(fine_failed(c))return 0;
+    if(new_type==SPTM_MAC_USER_EXEC
+#if SNAP_USER_JIT
+       || new_type==SPTM_MAC_USER_JIT
+#endif
+      ) {
+        publish(pa,pa+SPTM_MAC_FRAME_SIZE);
+        __asm__ volatile("ic ialluis; dsb ish; isb" ::: "memory");
+        fine_add(&c->user_exec_cache_syncs,1);
+        if(new_type==SPTM_MAC_USER_EXEC)fine_add(&c->user_exec_protects,1);
+    } else if(old_type==SPTM_MAC_USER_EXEC)fine_add(&c->user_exec_releases,1);
+    return 1;
+}
+static int fine_retype_user_exec(void *ctx,uint64_t pa,uint64_t old_type,uint64_t new_type)
+{return fine_retype_user_aperture(ctx,pa,old_type,new_type);}
+#if SNAP_USER_JIT
+static int fine_retype_user_jit(void *ctx,uint64_t pa,uint64_t old_type,uint64_t new_type)
+{return fine_retype_user_aperture(ctx,pa,old_type,new_type);}
+#endif
+#endif
 static int fine_retype(struct context *c,uint64_t *frame,struct fine_call_state *s)
 {
     const struct params *p=c->params;
     uint64_t pa=frame[0],old=frame[1],next=frame[2],options=frame[3];
+#if SNAP_FINE_RETYPE_EXT
+    int plain=(old==SPTM_MAC_DEFAULT && (next==SPTM_MAC_PAGE_TABLE || next==SPTM_MAC_DEFAULT)) ||
+              (old==SPTM_MAC_PAGE_TABLE && next==SPTM_MAC_DEFAULT);
+    int ext=fine_retype_needs_kernel(old,next) && !options;
+    if((!plain && !ext) ||
+       (p->auxkc.pa_end && pa>=p->auxkc.pa_base && pa<p->auxkc.pa_end)) {
+        s->reason=FINE_NO_SHAPE;return FINE_DECLINE;
+    }
+#else
     if(!((old==SPTM_MAC_DEFAULT && (next==SPTM_MAC_PAGE_TABLE || next==SPTM_MAC_DEFAULT)) ||
          (old==SPTM_MAC_PAGE_TABLE && next==SPTM_MAC_DEFAULT)) ||
        (p->auxkc.pa_end && pa>=p->auxkc.pa_base && pa<p->auxkc.pa_end)) {
         s->reason=FINE_NO_SHAPE;return FINE_DECLINE;
     }
+#endif
     if(!sptm_frame_exclusive(&fine_cpu(c)->frames,pa&~UINT64_C(0x3fff))) {s->reason=FINE_NO_FRAME;return FINE_DECLINE;}
     struct sptm_memory memory=fine_memory(c);
+#if SNAP_FINE_RETYPE_EXT
+    memory.retype_user_tpro=ext ? fine_retype_user_tpro : 0;
+    memory.retype_user_exec=ext ? fine_retype_user_exec : 0;
+#if SNAP_USER_JIT
+    memory.retype_user_jit=ext ? fine_retype_user_jit : 0;
+#endif
+#else
     memory.retype_user_tpro=0;
+#if SNAP_USER_JIT
+    memory.retype_user_jit=0;
+#endif
+#endif
     enum sptm_result r=sptm_mac_retype(&memory,pa,old,next,options);
     int end=fine_engine_end(c,s,r,EV_RETYPE_FAILED,pa,next);
     if(end!=FINE_DONE)return end;
@@ -224,6 +432,91 @@ static int fine_input_frames(struct context *c,const struct fine_call_state *s)
     if(!input || input<p->frame_low || input>=p->frame_high)return 1;
     return sptm_frame_share(h,input&~UINT64_C(0x3fff));
 }
+#if SNAP_FINE_HW_TABLES
+/* Converted 4K USER_ROOT_TABLE MAP_TABLE, UNMAP_TABLE and NEST_REGION for
+ * uncached roots without TPRO copy pages. Lock order: L1(stripes) < L1.5(frame). */
+__attribute__((noinline))
+static int fine_map_table(struct context *c,uint64_t *frame,struct fine_call_state *s)
+{
+    struct sptm_user_backend user={0};
+    if(!fine_hw_table_backend(c,frame[0],1,&user)) {s->reason=FINE_NO_ROOT;return FINE_DECLINE;}
+    uint64_t child=frame[3]&UINT64_C(0x0000ffffffffc000);
+    if((frame[3]&~UINT64_C(0x0000ffffffffc000))!=3 || child==frame[0] ||
+       fine_frame_type(c,child)!=SPTM_MAC_PAGE_TABLE) {s->reason=FINE_NO_SHAPE;return FINE_DECLINE;}
+    if(!sptm_frame_exclusive(&fine_cpu(c)->frames,child)) {s->reason=FINE_NO_FRAME;return FINE_DECLINE;}
+    struct sptm_memory memory=fine_memory(c);
+    enum sptm_result r=sptm_mac_map_user_table_live(&memory,&user,frame[0],frame[1],frame[2],frame[3]);
+    if((r==SPTM_TABLE_MISSING || r==SPTM_TABLE_EXISTS) && !fine_cpu(c)->stores) {
+        frame[0]=r==SPTM_TABLE_MISSING ? 7 : 8;return FINE_DONE;
+    }
+    int end=fine_engine_end(c,s,r,EV_TABLE_FAILED,frame[1],frame[3]);
+    if(end!=FINE_DONE)return end;
+    unsigned lvl=frame[2]>2 ? 2 : (unsigned)frame[2];
+    uint64_t span=4*hw_walk_span(lvl);
+    if(!fine_hw_refresh_range(c,frame[0],frame[1]&~(span-1),span)) {
+        s->result=SPTM_SHADOW_FAILED;s->fail_kind=EV_TABLE_FAILED;s->fail_a=frame[1];s->fail_b=frame[3];
+        return FINE_FATAL;
+    }
+    if(user.active_refs)fine_add(&c->user_live_tables,1);
+    frame[0]=0;return FINE_DONE;
+}
+__attribute__((noinline))
+static int fine_unmap_table(struct context *c,uint64_t *frame,struct fine_call_state *s)
+{
+    struct sptm_user_backend user={0};
+    if(!fine_hw_table_backend(c,frame[0],1,&user)) {s->reason=FINE_NO_ROOT;return FINE_DECLINE;}
+    uint64_t va=frame[1],level=frame[2];
+    if(level>2 || va>=(UINT64_C(1)<<47)) {s->reason=FINE_NO_SHAPE;return FINE_DECLINE;}
+    /* Peek child PA under root's stripe L1 so we lock the child frame exclusive
+     * before sptm_mac_unmap_user_table mutates its metadata. */
+    uint64_t table=frame[0],tte=0;
+    for(unsigned l=0;l<=level;l++) {
+        uint64_t idx=(va>>(39-9*l))&511u;
+        volatile uint8_t *slot=sptm_map(c,table+8*idx,8);
+        if(!slot) {s->reason=FINE_NO_SHAPE;return FINE_DECLINE;}
+        tte=*(volatile uint64_t *)slot;
+        if(l<level) {
+            if((tte&3)!=3) {s->reason=FINE_NO_SHAPE;return FINE_DECLINE;}
+            table=tte&UINT64_C(0x0000fffffffff000);
+        }
+    }
+    uint64_t child=tte&UINT64_C(0x0000ffffffffc000);
+    if(!tte || child==frame[0] || fine_frame_type(c,child)!=SPTM_MAC_PAGE_TABLE) {
+        s->reason=FINE_NO_SHAPE;return FINE_DECLINE;
+    }
+    /* If any copied TPRO/JIT sub-table lives in the detached span, decline to
+     * the token path so hw_walk_prune can free its copy pages safely. */
+    struct hw_walk_root *hr=hw_root(c,frame[0]);
+    if(hr && hr->count>1) {
+        uint64_t span=4*hw_walk_span((unsigned)level),base=va&~(span-1);
+        for(unsigned n=1;n<hr->count;n++)
+            if(hr->t[n].source==child || (hr->t[n].va>=base && hr->t[n].va<base+span)) {
+                s->reason=FINE_NO_ROOT;return FINE_DECLINE;
+            }
+    }
+    if(!sptm_frame_exclusive(&fine_cpu(c)->frames,child)) {s->reason=FINE_NO_FRAME;return FINE_DECLINE;}
+    struct sptm_memory memory=fine_memory(c);
+    enum sptm_result r=sptm_mac_unmap_user_table(&memory,&user,frame[0],va,level);
+    int end=fine_engine_end(c,s,r,EV_TABLE_FAILED,va,level);
+    if(end!=FINE_DONE)return end;
+    frame[0]=SPTM_SUCCESS;return FINE_DONE;
+}
+__attribute__((noinline))
+static int fine_nest_op(struct context *c,uint64_t *frame,struct fine_call_state *s,int unnest)
+{
+    struct sptm_user_backend user={0};
+    if(!fine_hw_table_backend(c,frame[0],1,&user) || !fine_shared_hw_root(c,frame[1]) ||
+       !fine_lockset_has(&fine_cpu(c)->locks,frame[1])) {s->reason=FINE_NO_ROOT;return FINE_DECLINE;}
+    struct sptm_memory memory=fine_memory(c);
+    if(unnest)memory.memo_lock=fine_memo_lock;
+    enum sptm_result r=unnest ?
+        sptm_mac_unnest_region(&memory,&user,frame[0],frame[1],frame[2],frame[3]) :
+        sptm_mac_nest_region(&memory,&user,frame[0],frame[1],frame[2],frame[3]);
+    int end=fine_engine_end(c,s,r,EV_TABLE_FAILED,frame[2],frame[3]);
+    if(end!=FINE_DONE)return end;
+    frame[0]=SPTM_SUCCESS;return FINE_DONE;
+}
+#endif
 #endif
 #if SNAP_SPTM_FINE_KERNEL
 /* ---- SNAP_SPTM_FINE_KERNEL: kernel-root MAP_PAGE and UNMAP_REGION ----------
@@ -355,15 +648,15 @@ static uint64_t fine_user_install_view(struct context *c,uint64_t root,uint64_t 
     UBUDGETS(c)[slot]=0;
     struct sprr_state initial={0};sprr_root_reset(&initial,(unsigned)e->flags);
     struct native_cpu *n=&c->native_cpu[cpu];
-    uint64_t ttbr0[2][2];
-    for(unsigned w=0;w<2;w++)for(unsigned k=0;k<2;k++)
-        ttbr0[w][k]=native_views_root(v,w)|(native_asid(slot,w,0)<<48);
+    uint64_t ttbr0[NATIVE_USER_VARIANTS][2];
+    for(unsigned w=0;w<NATIVE_USER_VARIANTS;w++)for(unsigned k=0;k<2;k++)
+        ttbr0[w][k]=native_views_root(v,w&1)|(native_asid(slot,w&1,0)<<48);
     if(!native_install(n,(const uint64_t (*)[2])ttbr0,0,initial.uperm,initial.pperm,0)) {
         fine_view_failed(c);return 0;
     }
     fine_add(&c->native_stats.installs,1);
     struct user_view_state *u=&c->user_view_state[cpu];
-    u->root=root;u->shadow=native_views_root(v,n->w);u->el0=0;
+    u->root=root;u->shadow=native_views_root(v,n->w&1);u->el0=0;
     u->uperm=initial.uperm;u->pperm=initial.pperm;u->umprr=initial.umprr;u->syncs++;
     return u->shadow;
 }
@@ -434,8 +727,8 @@ static void fine_hw_install_user(struct context *c,uint64_t root,uint64_t asid,u
     unsigned flags=(unsigned)r->entry.flags;
     struct sprr_state initial={0};sprr_root_reset(&initial,flags);
     struct native_cpu *n=&c->native_cpu[v->slot];
-    uint64_t ttbr0[2][2];
-    for(unsigned w=0;w<2;w++)for(unsigned k=0;k<2;k++)ttbr0[w][k]=hw_walk_ttbr0(r,w);
+    uint64_t ttbr0[NATIVE_USER_VARIANTS][2];
+    for(unsigned w=0;w<NATIVE_USER_VARIANTS;w++)for(unsigned k=0;k<2;k++)ttbr0[w][k]=hw_walk_ttbr0(r,w);
     uint64_t ttbr=native_install(n,(const uint64_t (*)[2])ttbr0,0,initial.uperm,initial.pperm,0);
     if(!ttbr) {fine_view_failed(c);fine_add(&c->root_install_failures,1);return;}
     fine_add(&c->native_stats.installs,1);fine_add(&c->hw_walk->stats.installs,1);
@@ -514,7 +807,7 @@ static void fine_user_root_install(void *ctx,uint64_t shadow,uint64_t guest_root
         v->guest_sctlr=pauth_root_enables(v->guest_sctlr,(unsigned)entry->flags);
     }
     const struct native_cpu *nc=&c->native_cpu[v->slot];
-    uint64_t ttbr=asid ? nc->ttbr0[nc->w&1][nc->k&1] : shadow;
+    uint64_t ttbr=asid ? nc->ttbr0[nc->w&(NATIVE_USER_VARIANTS-1)][nc->k&1] : shadow;
     uint64_t tcr=shadow_tcr(v->guest_tcr);
     if(asid && (ttbr&PT_OA_MASK)!=shadow) {fine_install_failed(c,deferred);return;}
     if(!fine_install_publish(c,owner)) {fine_install_failed(c,deferred);return;}

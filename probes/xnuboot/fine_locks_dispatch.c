@@ -302,7 +302,19 @@ static int fine_lockset_for(struct context *c,const struct fine_call_state *s,st
     }
     if(s->kind==FINE_CALL_UPDATE_REGION) {
         fine_lockset_init(set);
+#if SNAP_FINE_HW_TABLES
+        if(s->x16==SPTM_FN_NEST_REGION || s->x16==SPTM_FN_UNNEST_REGION)
+            return fine_hw_table_user_root(c,s->a0,1) && fine_shared_hw_root(c,s->a1) &&
+                   fine_lockset_add(set,s->a0) && fine_lockset_add(set,s->a1);
+#if SNAP_SPTM_FINE_KERNEL
+        if(s->x16==SPTM_FN_UPDATE_REGION && s->a0==c->params->ttbr1_root)return 1;
+#endif
+#endif
+#if SNAP_FINE_SHARED_HW
+        return (fine_user_root(c,s->a0) || fine_shared_hw_root(c,s->a0)) && fine_lockset_add(set,s->a0);
+#else
         return fine_user_root(c,s->a0) && fine_lockset_add(set,s->a0);
+#endif
     }
     if(s->kind==FINE_CALL_RETYPE || s->kind==FINE_CALL_KERNEL_MAP || s->kind==FINE_CALL_KERNEL_UNMAP) {
         fine_lockset_init(set);return 1;
@@ -353,6 +365,14 @@ static int fine_lockset_for(struct context *c,const struct fine_call_state *s,st
         }
         return 1;
     }
+#if SNAP_FINE_HW_TABLES
+    if(s->x16==SPTM_FN_MAP_TABLE || s->x16==SPTM_FN_UNMAP_TABLE)
+        return fine_hw_table_user_root(c,s->a0,1) && fine_lockset_add(set,s->a0);
+#endif
+#if SNAP_FINE_SHARED_HW
+    if(s->kind==FINE_CALL_MAP_PAGE || s->kind==FINE_CALL_UNMAP_REGION)
+        return (fine_user_root(c,s->a0) || fine_shared_hw_root(c,s->a0)) && fine_lockset_add(set,s->a0);
+#endif
     if(!fine_user_root(c,s->a0))return 0;
     return fine_lockset_add(set,s->a0);
 }
@@ -425,6 +445,18 @@ static int fine_sptm_call(struct context *c,uint64_t *frame,uint64_t esr,uint64_
 #if SNAP_SPTM_FINE
     case SPTM_FN_UNMAP_DISJOINT: kind=FINE_CALL_UNMAP_DISJOINT;break;
     case SPTM_FN_UPDATE_REGION: kind=FINE_CALL_UPDATE_REGION;break;
+#endif
+#if SNAP_FINE_HW_TABLES
+    case SPTM_FN_MAP_TABLE:
+        if(frame[0]==p->ttbr1_root)return 0;
+        kind=FINE_CALL_MAP_PAGE;break;
+    case SPTM_FN_UNMAP_TABLE:
+        if(frame[0]==p->ttbr1_root)return 0;
+        kind=FINE_CALL_UNMAP_REGION;break;
+    case SPTM_FN_NEST_REGION:
+    case SPTM_FN_UNNEST_REGION:
+        if(frame[0]==p->ttbr1_root)return 0;
+        kind=FINE_CALL_UPDATE_REGION;break;
 #endif
 #if SNAP_SPTM_FINE_RETYPE
     case SPTM_FN_RETYPE: kind=FINE_CALL_RETYPE;break;
@@ -543,15 +575,30 @@ static int fine_sptm_call(struct context *c,uint64_t *frame,uint64_t esr,uint64_
     if(admitted && fine_lockset_for(c,&s,&f->locks)) {
         unsigned waited=fine_lockset_acquire(fine_of(c)->stripes,&f->locks);
 #if SNAP_SPTM_FINE_KERNEL
-        /* KL after the (empty) stripe set: a kernel call holds no stripe. Its
-         * wait is charged as stripe wait. */
-        int kernel=FINE_KERNEL_CALL(kind);
+        /* KL after the (empty) stripe set: a kernel call (or extended RETYPE
+         * touching kernel physical aperture leaves) holds no stripe. Its wait
+         * is charged as stripe wait. */
+        int kernel=FINE_KERNEL_CALL(kind)
+#if SNAP_FINE_RETYPE_EXT
+            || (kind==FINE_CALL_RETYPE && fine_retype_needs_kernel(s.a1,s.a2))
+#endif
+#if SNAP_FINE_HW_TABLES
+            || (x16==SPTM_FN_UPDATE_REGION && s.a0==p->ttbr1_root)
+#endif
+            ;
         if(kernel)waited+=(unsigned)fine_ticket_lock(&fine_of(c)->kernel);
 #endif
         t2=service_profile_clock();
         f->stores=0;f->alloc_refused=0;f->aux_wait=0;f->audit=(struct sptm_pv_audit){0};
         s.reason=FINE_NO_SHAPE;
-        result=kind==FINE_CALL_MAP_PAGE ? fine_map_page(c,frame,cpu_scratch.pa,&s) :
+        result=
+#if SNAP_FINE_HW_TABLES
+               x16==SPTM_FN_MAP_TABLE ? fine_map_table(c,frame,&s) :
+               x16==SPTM_FN_UNMAP_TABLE ? fine_unmap_table(c,frame,&s) :
+               x16==SPTM_FN_NEST_REGION ? fine_nest_op(c,frame,&s,0) :
+               x16==SPTM_FN_UNNEST_REGION ? fine_nest_op(c,frame,&s,1) :
+#endif
+               kind==FINE_CALL_MAP_PAGE ? fine_map_page(c,frame,cpu_scratch.pa,&s) :
                kind==FINE_CALL_UNMAP_REGION ? fine_unmap_region(c,frame,cpu_scratch.pa,&s) :
 #if SNAP_TOKEN_TRIM || SNAP_DART_CONVERTED
                FINE_DART_CALL(kind) ? fine_dart_call(c,frame,&s) :
@@ -610,7 +657,12 @@ static int fine_sptm_call(struct context *c,uint64_t *frame,uint64_t esr,uint64_
             if(kind!=FINE_CALL_ANS_SPTM)
 #endif
             record(c,EV_MONITOR,g_elr,x16,s.a0,s.a1);
+#if SNAP_FINE_HW_TABLES
+            if(kind==FINE_CALL_UNMAP_REGION && x16==SPTM_FN_UNMAP_REGION)record(c,EV_UNMAP_REGION,g_elr,s.a1,s.a2,s.a3);
+            if(x16==SPTM_FN_MAP_TABLE)record(c,EV_MAP_TABLE,g_elr,s.a1,s.a2,s.a3);
+#else
             if(kind==FINE_CALL_UNMAP_REGION)record(c,EV_UNMAP_REGION,g_elr,s.a1,s.a2,s.a3);
+#endif
 #if SNAP_SPTM_FINE_RETYPE
             if(kind==FINE_CALL_RETYPE)record(c,EV_RETYPE,g_elr,s.a0,(s.a1<<32)|(s.a2&0xffffffffUL),s.a3);
 #endif

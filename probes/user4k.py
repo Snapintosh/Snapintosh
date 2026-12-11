@@ -89,6 +89,12 @@ PINS = {
                'load_machfile force': 1},
         closure_sha256='c63aa83cd441cd8cfab761a9b4b5e8858950c9e3ac34e82aaa9152283b663bc4',
     ),
+    '425443373a0fd1a7f5cac5a772aa18e43f40e6f71fe0f21cf8a468b33180983f': dict(
+        sites=4,
+        kinds={'apple string': 1, 'entitlement gate': 1, 'guard objects fallback': 1,
+               'load_machfile force': 1},
+        closure_sha256='c28f4d0f2ced2b6dd47ef7f61d4c96cc907a01923f22a14a0bff944fcf91b3c5',
+    ),
 }
 
 

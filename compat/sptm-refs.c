@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "sptm-refs.h"
+#include "sprr.h"
 #define PA_MASK 0x0000ffffffffc000UL
 
 static uint32_t load(volatile uint8_t *p,unsigned bytes)
@@ -52,13 +53,28 @@ static enum sptm_result delta(const struct sptm_memory *m,uint64_t pa,
         if (sep_resource && (type!=11 || p[3] || p[4] || p[5] || p[6] || p[7]))
             return SPTM_TYPE_MISMATCH;
         if (table ? (!table_type(type) || p[4]!=3) :
-            (type!=11 && type!=14 && type!=17 && type!=25 && type!=35 && !commpage_type(type)))
+            (type!=11 && type!=14 && type!=17 && type!=25 && type!=35 &&
+#if SNAP_USER_JIT
+             type!=SPTM_MAC_USER_JIT &&
+#endif
+             !commpage_type(type)))
             return SPTM_TYPE_MISMATCH;
         if (p[0] || p[1]) return SPTM_FRAME_BUSY;
 #if SNAP_FINE_LOCKS
         if (m->fine) {
+#if SNAP_FINE_SHARED_HW
+            int ok_table = type==20 || type==21;
+            int ok_data = type==11 || type==14 || type==17
+#if SNAP_USER_JIT
+                || type==SPTM_MAC_USER_JIT
+#endif
+                ;
+            if (sep_resource || !(table ? ok_table : ok_data))
+                return SPTM_FRAME_BUSY;
+#else
             if (sep_resource || (table ? type!=20 : (type!=11 && type!=14)))
                 return SPTM_FRAME_BUSY;
+#endif
             e=&b->entries[b->count++];e->pa=pa;e->entry=p;e->type=type;
             e->ro=table ? __atomic_load_n((volatile uint16_t *)(p+8),__ATOMIC_RELAXED) :
                           __atomic_load_n((volatile uint32_t *)(p+8),__ATOMIC_RELAXED);
@@ -80,6 +96,9 @@ static enum sptm_result delta(const struct sptm_memory *m,uint64_t pa,
     if (!!table!=!!table_type(e->type)) return SPTM_TYPE_MISMATCH;
     if(e->type==SPTM_MAC_USER_EXEC && !(aliases&1))return SPTM_TYPE_MISMATCH;
     if(e->type==SPTM_MAC_USER_TPRO && !(aliases&2))return SPTM_TYPE_MISMATCH;
+#if SNAP_USER_JIT
+    if(e->type==SPTM_MAC_USER_JIT && !(aliases&4))return SPTM_TYPE_MISMATCH;
+#endif
     e->ro+=ro;e->other+=other;
     if (e->ro<0 || e->other<0) return SPTM_BAD_REFERENCE;
     return SPTM_OK;
@@ -120,7 +139,9 @@ enum sptm_result sptm_refs_leaf(const struct sptm_memory *m,uint64_t table,
         /* Type17's 0x8a88 policy is on the 4-bit class. WAS_WRITABLE is the
          * software half of Apple's rows 7->23/31 and 9->25 on this type. */
         int tpro_alias=!!(0x8a88u&(1u<<perm));
-        r=delta(m,states[i]&PA_MASK,0,ro*sign,(!ro)*sign,exec_alias|(tpro_alias<<1),0);
+        int jit_alias=SNAP_USER_JIT ? !!(0x8828u&(1u<<perm)) : 0;
+        r=delta(m,states[i]&PA_MASK,0,ro*sign,(!ro)*sign,
+                exec_alias|(tpro_alias<<1)|(jit_alias<<2),0);
         if (r) return r;
     }
     return SPTM_OK;
@@ -136,6 +157,9 @@ enum sptm_result sptm_refs_validate(const struct sptm_memory *m)
         /* The audited type descriptors' +0x33 flag allows mixed aliases for
          * DEFAULT and COMMPAGE data, but not ROZONE/KERNEL_RESTRICTED. */
         if (!table && e->type!=11 && e->type!=14 && e->type!=17 &&
+#if SNAP_USER_JIT
+            e->type!=SPTM_MAC_USER_JIT &&
+#endif
             !commpage_type(e->type) && e->ro && e->other)
             return SPTM_FRAME_BUSY;
     }

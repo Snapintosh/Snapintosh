@@ -520,10 +520,12 @@ static uint64_t log_max;
 static struct op *oplog;
 static uint64_t seq_next;
 static uint64_t progress;
+static uint64_t root_switch_installs;
 
 static void root_switch_install(void *ctx,uint64_t shadow,uint64_t root,uint64_t asid,unsigned format)
 {
     struct tctx *t=ctx;(void)format;
+    root_switch_installs++;
     __atomic_store_n(&guest_ttbr0[t->cpu],asid ? (root|(asid<<48)) : root,__ATOMIC_RELAXED);
     hw_shadow[t->cpu]=asid ? shadow : 0;hw_root[t->cpu]=asid ? root : 0;
 }
@@ -1009,6 +1011,34 @@ static void build_state(void)
     for(unsigned c=0;c<CPUS;c++) {self=&tc[c];CHECK(do_switch(&tc[c],root_pa[c%NROOTS])==SPTM_OK);}
     for(unsigned r=CPUS;r<NROOTS;r++) {self=&tc[0];CHECK(do_switch(&tc[0],root_pa[r])==SPTM_OK);}
     self=&tc[0];CHECK(do_switch(&tc[0],root_pa[0])==SPTM_OK);
+    {
+#if SNAP_SAME_ROOT_FAST
+        uint64_t installs=root_switch_installs;
+        struct sprr_state before=roots.sprr[0];
+        tc[0].fine=1;
+        CHECK(do_switch(&tc[0],root_pa[0])==SPTM_OK);
+        tc[0].fine=0;
+        if(root_switch_installs!=installs) {
+            fprintf(stderr,"same-root installed: before=%llu after=%llu root=%#llx "
+                    "u0=%#llx p0=%#llx um0=%#llx pm0=%#llx active=%#llx "
+                    "u1=%#llx p1=%#llx um1=%#llx pm1=%#llx resets=%llu flags=%u asid=%u\n",
+                    (unsigned long long)installs,(unsigned long long)root_switch_installs,
+                    (unsigned long long)root_pa[0],
+                    (unsigned long long)before.uperm,(unsigned long long)before.pperm,
+                    (unsigned long long)before.umprr,(unsigned long long)before.pmprr,
+                    (unsigned long long)roots.active[0],
+                    (unsigned long long)roots.sprr[0].uperm,(unsigned long long)roots.sprr[0].pperm,
+                    (unsigned long long)roots.sprr[0].umprr,(unsigned long long)roots.sprr[0].pmprr,
+                    (unsigned long long)roots.sprr[0].resets,
+                    (unsigned)get(meta(root_pa[0])+10,2),(unsigned)get(meta(root_pa[0])+4,2));
+        }
+        CHECK(root_switch_installs==installs);
+        CHECK(roots.sprr[0].uperm==SPRR_UPERM_INITIAL &&
+              roots.sprr[0].pperm==SPRR_PPERM_INITIAL);
+#else
+        CHECK(do_switch(&tc[0],root_pa[0])==SPTM_OK);
+#endif
+    }
     for(unsigned r=0;r<NROOTS;r++)for(unsigned k=0;k<NL3;k++)for(unsigned j=0;j<NSLOT;j+=2) {
         struct op op={.kind=OP_MAP,.root=root_pa[r],.va=slot_va(k,j),.arg=frame_for(r,k,j)|((j&2) ? RO : RW),.options=1};
         execute(&tc[0],&op);CHECK(op.result==SPTM_OK);

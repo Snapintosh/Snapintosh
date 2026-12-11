@@ -25,16 +25,33 @@
  * Each returns nonzero on success; zero is terminal (do not resume the
  * guest). A CPU with no native address space installed selects nothing and
  * succeeds, so the calls are safe in every build. */
+#if SNAP_USER_JIT
+#define NATIVE_USER_VARIANTS 4u
+#else
+#define NATIVE_USER_VARIANTS 2u
+#endif
 struct native_cpu {
-    uint64_t ttbr0[2][2];     /* [w][k]: variant root | hardware ASID << 48 */
+    uint64_t ttbr0[NATIVE_USER_VARIANTS][2]; /* [w][k]: variant root | hardware ASID << 48 */
     uint64_t ttbr1[2];        /* [k]: kernel variant root; 0 leaves TTBR1 alone */
     uint64_t uperm,pperm;     /* the SPRR values the variant follows */
     uint32_t el0,w,k,installed;
     uint64_t selects,flips,errors;
 };
+#if SNAP_USER_JIT
+_Static_assert(sizeof(struct native_cpu)==136,"native per-CPU selection record (4 variants)");
+#else
 _Static_assert(sizeof(struct native_cpu)==104,"native per-CPU selection record");
+#endif
 static inline unsigned native_variant_w(uint64_t uperm,uint64_t pperm,int el0)
-{return !!((el0 ? uperm : pperm)&SPRR_UPERM_TPRO_WRITE);}
+{
+    unsigned w=!!((el0 ? uperm : pperm)&SPRR_UPERM_TPRO_WRITE);
+#if SNAP_USER_JIT
+    /* EL1 PPERM selector 5 is always RO/NX (bit 21 in PPERM_INITIAL is part
+     * of the 0xa RO encoding, not a write bit); JIT write applies in EL0 only. */
+    if(el0 && (uperm&SPRR_UPERM_JIT_WRITE))w|=2u;
+#endif
+    return w;
+}
 static inline unsigned native_variant_k(uint64_t pperm)
 {return !!(pperm&UINT64_C(0x100));}
 /* Hardware writes, replaceable for host tests. */
@@ -69,10 +86,10 @@ static inline int native_set_pperm(struct native_cpu *n,uint64_t pperm,int el0)
  * flush); 0 refuses, leaving the CPU uninstalled. The caller also writes
  * ttbr1[k] when that is nonzero. ttbr0 values of unused kernel variants may
  * repeat k=0's until phase 2. Loading is not a flip. */
-static inline uint64_t native_install(struct native_cpu *n,const uint64_t ttbr0[2][2],
+static inline uint64_t native_install(struct native_cpu *n,const uint64_t ttbr0[NATIVE_USER_VARIANTS][2],
     const uint64_t ttbr1[2],uint64_t uperm,uint64_t pperm,int el0)
 {
-    for(unsigned w=0;w<2;w++)for(unsigned k=0;k<2;k++)n->ttbr0[w][k]=ttbr0[w][k];
+    for(unsigned w=0;w<NATIVE_USER_VARIANTS;w++)for(unsigned k=0;k<2;k++)n->ttbr0[w][k]=ttbr0[w][k];
     n->ttbr1[0]=ttbr1 ? ttbr1[0] : 0;n->ttbr1[1]=ttbr1 ? ttbr1[1] : 0;
     n->uperm=uperm;n->pperm=pperm;n->el0=(uint32_t)!!el0;
     n->w=native_variant_w(uperm,pperm,el0);n->k=native_variant_k(pperm);

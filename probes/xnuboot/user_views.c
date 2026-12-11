@@ -231,15 +231,15 @@ static uint64_t user_install_view(struct context *c,uint64_t root,uint64_t canon
      * has no kernel variants, so k selects the same TTBR0 and TTBR1 stays. */
     struct sprr_state initial={0};sprr_root_reset(&initial,(unsigned)e->flags);
     struct native_cpu *n=&c->native_cpu[cpu];
-    uint64_t ttbr0[2][2];
-    for(unsigned w=0;w<2;w++)for(unsigned k=0;k<2;k++)
-        ttbr0[w][k]=native_views_root(v,w)|(native_asid(slot,w,0)<<48);
+    uint64_t ttbr0[NATIVE_USER_VARIANTS][2];
+    for(unsigned w=0;w<NATIVE_USER_VARIANTS;w++)for(unsigned k=0;k<2;k++)
+        ttbr0[w][k]=native_views_root(v,w&1)|(native_asid(slot,w&1,0)<<48);
     if(!native_install(n,(const uint64_t (*)[2])ttbr0,0,initial.uperm,initial.pperm,0)) {
         c->user_view_failed=1;return 0;
     }
     c->native_stats.installs++;
     struct user_view_state *u=&c->user_view_state[cpu];
-    u->root=root;u->shadow=native_views_root(v,n->w);u->el0=0;
+    u->root=root;u->shadow=native_views_root(v,n->w&1);u->el0=0;
     u->uperm=initial.uperm;u->pperm=initial.pperm;u->umprr=initial.umprr;u->syncs++;
     return u->shadow;
 #else
@@ -414,7 +414,7 @@ static struct sptm_root_cached *user_return_root(struct context *c)
     __asm__ volatile("mrs %0, ttbr0_el1; mrs %1, tcr_el1":"=r"(ttbr),"=r"(tcr));
     if(v->guest_ttbr0!=(e->root|(e->asid<<48)) ||
 #if SNAP_NATIVE_TABLES
-       ttbr!=c->native_cpu[v->slot].ttbr0[c->native_cpu[v->slot].w&1][c->native_cpu[v->slot].k&1] ||
+       ttbr!=c->native_cpu[v->slot].ttbr0[c->native_cpu[v->slot].w&(NATIVE_USER_VARIANTS-1)][c->native_cpu[v->slot].k&1] ||
        !c->native_cpu[v->slot].installed ||
 #else
        ttbr!=(sprr_views_root(user_views(c,e),(unsigned)v->slot)|(e->asid<<48)) ||
