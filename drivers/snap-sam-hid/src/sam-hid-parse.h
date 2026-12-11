@@ -36,8 +36,11 @@ typedef void (*sam_scroll_emit_fn)(void *ctx, int32_t axis1_fixed, int32_t axis2
 struct sam_ptp_state {
     uint8_t  mode;          /* 0=none, 1=one-finger cursor, 2=two-finger scroll */
     uint8_t  prev_id0;
+    uint8_t  prev_id1;
     uint8_t  prev_buttons;
+    uint8_t  expect_cont;   /* remaining continuation packets after a >=3-finger primary frame */
     uint8_t  pad;
+    uint16_t cont_scan_time;
     int32_t  prev_x;
     int32_t  prev_y;
 };

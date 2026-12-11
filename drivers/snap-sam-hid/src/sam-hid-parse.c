@@ -98,27 +98,53 @@ int sam_ptp_decode(struct sam_ptp_state *st, const uint8_t *report, size_t len,
     if (!st || !report || len < 15u || report[0] != 0x81u)
         return 0;
 
+    uint16_t scan_time = le16_at(report, 11u);
     uint8_t contact_count = report[13] & 0x7Fu;
-    /* Hybrid continuation packet (extra fingers 3..5): ignore to avoid double-counting. */
-    if (contact_count == 0u)
-        return 1;
-
     uint8_t f0 = report[1];
     uint8_t conf0 = f0 & 1u, tip0 = (f0 >> 1) & 1u, id0 = (f0 >> 2) & 0x3Fu;
     int32_t x0 = (int32_t)le16_at(report, 2u);
     int32_t y0 = (int32_t)le16_at(report, 4u);
 
     uint8_t f1 = report[6];
-    uint8_t conf1 = f1 & 1u, tip1 = (f1 >> 1) & 1u;
+    uint8_t conf1 = f1 & 1u, tip1 = (f1 >> 1) & 1u, id1 = (f1 >> 2) & 0x3Fu;
     int32_t x1 = (int32_t)le16_at(report, 7u);
     int32_t y1 = (int32_t)le16_at(report, 9u);
 
+    /* Hybrid continuation packet (extra fingers 3..5) ONLY occurs immediately after a primary
+     * packet with contact_count >= 3 and matching scan_time. Any other contact_count == 0 frame
+     * means 0 fingers are on the pad and must fall through to reset mode and release buttons. */
+    if (contact_count == 0u) {
+        if (st->expect_cont > 0u && scan_time == st->cont_scan_time) {
+            st->expect_cont--;
+            return 1;
+        }
+        st->expect_cont = 0u;
+    } else if (contact_count >= 3u) {
+        st->expect_cont = (contact_count > 4u) ? 2u : 1u;
+        st->cont_scan_time = scan_time;
+    } else {
+        st->expect_cont = 0u;
+    }
+
     uint8_t phys_btn = report[14] & 0x07u;
-    uint8_t active0 = (tip0 && conf0) ? 1u : 0u;
-    uint8_t active1 = (tip1 && conf1) ? 1u : 0u;
+    /* Slot 0 is only valid when contact_count >= 1; Slot 1 is only valid when contact_count >= 2.
+     * Reject duplicate contact IDs or uninitialized (0,0) phantom slot-1 entries so stale buffer
+     * bytes from prior 2-finger frames never falsely lock 2-finger scroll/right-click mode. */
+    uint8_t active0 = (contact_count >= 1u && tip0 && conf0) ? 1u : 0u;
+    uint8_t active1 = (contact_count >= 2u && tip1 && conf1 &&
+                       !(active0 && id1 == id0) && !(x1 == 0 && y1 == 0)) ? 1u : 0u;
+
+    /* Preserve an active 1-finger click-drag (thumb resting on clickpad while moving primary finger). */
+    if (active0 && active1 && st->mode == 1u && (st->prev_buttons & 1u) && (phys_btn & 1u)) {
+        if (id0 == st->prev_id0)
+            active1 = 0u;
+        else if (id1 == st->prev_id0)
+            active0 = 0u;
+    }
+
     uint8_t active = active0 + active1;
 
-    if (active >= 2u || (contact_count >= 2u && active0 && active1)) {
+    if (active >= 2u) {
         int32_t mx = (x0 + x1) / 2;
         int32_t my = (y0 + y1) / 2;
         /* Physical click with 2 fingers down -> secondary (right) click. */
@@ -128,24 +154,26 @@ int sam_ptp_decode(struct sam_ptp_state *st, const uint8_t *report, size_t len,
                 ptr_emit(ctx, 0, 0, out_btn);
             st->prev_buttons = (uint8_t)out_btn;
         }
-        if (st->mode == 2u) {
+        if (st->mode == 2u && id0 == st->prev_id0 && id1 == st->prev_id1) {
             int32_t dmx = mx - st->prev_x;
             int32_t dmy = my - st->prev_y;
             if (dmx > -400 && dmx < 400 && dmy > -400 && dmy < 400 && (dmx != 0 || dmy != 0)) {
-                /* 16.16 fixed-point scroll ticks: ~10 pad units per scroll tick for smooth trackpad scrolling. */
-                int32_t v_fixed = (dmy * 65536) / 10;
-                int32_t h_fixed = (dmx * 65536) / 10;
+                /* 16.16 fixed-point scroll ticks: ~20 pad units per scroll notch (2x calmer than /10). */
+                int32_t v_fixed = (dmy * 65536) / 20;
+                int32_t h_fixed = (dmx * 65536) / 20;
                 if (scroll_emit)
                     scroll_emit(ctx, v_fixed, h_fixed);
             }
         }
         st->mode = 2u;
+        st->prev_id0 = id0;
+        st->prev_id1 = id1;
         st->prev_x = mx;
         st->prev_y = my;
     } else if (active == 1u) {
         int32_t cx = active0 ? x0 : x1;
         int32_t cy = active0 ? y0 : y1;
-        uint8_t cid = active0 ? id0 : ((f1 >> 2) & 0x3Fu);
+        uint8_t cid = active0 ? id0 : id1;
         int32_t dx = 0, dy = 0;
         if (st->mode == 1u && cid == st->prev_id0) {
             int32_t raw_dx = cx - st->prev_x;

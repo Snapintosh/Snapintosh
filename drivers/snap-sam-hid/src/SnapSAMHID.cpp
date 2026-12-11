@@ -8,22 +8,31 @@
  * children (SnapSAMKeyboard and SnapSAMPointer) for macOS WindowServer.
  */
 #include <IOKit/IOLib.h>
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOWorkLoop.h>
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/hid/IOHIDDeviceKeys.h>
 #include <IOKit/hid/IOHIDKeys.h>
 #include <IOKit/hidevent/IOHIDEventService.h>
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
 #include <kern/clock.h>
 #include <libkern/c++/OSData.h>
+#include <pexpert/pexpert.h>
 
 extern "C" {
 #include "sam-frame.h"
 #include "sam-hid-parse.h"
+#include "sam-mt2.h"
 }
+
+#ifndef SNAP_SAM_NATIVE_TRACKPAD
+#define SNAP_SAM_NATIVE_TRACKPAD 1
+#endif
 
 #define LOG_PREFIX "SnapSAMHID: "
 
@@ -135,6 +144,49 @@ private:
     uint32_t fReports = 0, fScrolls = 0;
 };
 
+class SnapSAMTrackpadDevice : public IOHIDDevice {
+    OSDeclareDefaultStructors(SnapSAMTrackpadDevice)
+public:
+    bool initWithBus(SnapSAMHIDBus *bus);
+    bool handleStart(IOService *provider) override;
+    void handleStop(IOService *provider) override;
+    void free() override;
+
+    IOReturn newReportDescriptor(IOMemoryDescriptor **descriptor) const override;
+    IOReturn getReport(IOMemoryDescriptor *report, IOHIDReportType reportType, IOOptionBits options) override;
+    IOReturn setReport(IOMemoryDescriptor *report, IOHIDReportType reportType, IOOptionBits options) override;
+
+    OSString *newTransportString() const override { return OSString::withCString("USB"); }
+    OSString *newManufacturerString() const override { return OSString::withCString("Apple Inc."); }
+    OSString *newProductString() const override { return OSString::withCString("Magic Trackpad 2"); }
+    OSString *newSerialNumberString() const override { return OSString::withCString("SNAP-SP11-MT2"); }
+    OSNumber *newVendorIDNumber() const override { return OSNumber::withNumber(SAM_MT2_VENDOR_ID, 32); }
+    OSNumber *newProductIDNumber() const override { return OSNumber::withNumber(SAM_MT2_PRODUCT_ID, 32); }
+    OSNumber *newVersionNumber() const override { return OSNumber::withNumber(0x0804u, 32); }
+    OSNumber *newLocationIDNumber() const override { return OSNumber::withNumber(0x53414D03u, 32); }
+    OSNumber *newPrimaryUsagePageNumber() const override { return OSNumber::withNumber(0x01u, 32); }
+    OSNumber *newPrimaryUsageNumber() const override { return OSNumber::withNumber(0x02u, 32); }
+
+    void handlePtpReport(const uint8_t *data, size_t len);
+    void releaseAll();
+
+private:
+    static void emitMt2(void *ctx, const uint8_t *pkt, size_t len);
+    uint64_t nowMs() const;
+    void publishStats();
+
+    SnapSAMHIDBus *fBus = nullptr;
+    IOLock *fQueryLock = nullptr;
+    IOBufferMemoryDescriptor *fReportBuf = nullptr;
+    struct sam_mt2_state fMt2;
+    uint64_t fStartUptime = 0;
+    uint32_t fPtpReports = 0;
+    uint32_t fMt2Reports = 0;
+    uint32_t fGetLogCount = 0;
+    uint32_t fSetLogCount = 0;
+    bool fReady = false;
+};
+
 class SnapSAMBattery : public IOPMPowerSource {
     OSDeclareDefaultStructors(SnapSAMBattery)
 public:
@@ -167,6 +219,7 @@ private:
     IOTimerEventSource *fTimer = nullptr;
     SnapSAMKeyboard *fKeyboard = nullptr;
     SnapSAMPointer *fPointer = nullptr;
+    SnapSAMTrackpadDevice *fTrackpad = nullptr;
     SnapSAMBattery *fBattery = nullptr;
     struct sam_bat_bix fBix;
     struct sam_bat_bst fBst;
@@ -180,13 +233,14 @@ private:
     uint8_t fParserBuf[1024];
     uint8_t fSeq = 1;
     uint16_t fRqid = 0x100;
-    uint32_t fPollMs = 4;
+    uint32_t fPollMs = 2;
     uint32_t fFrames = 0;
     bool fStopping = false;
 };
 
 OSDefineMetaClassAndStructors(SnapSAMKeyboard, IOHIDEventService)
 OSDefineMetaClassAndStructors(SnapSAMPointer, IOHIDEventService)
+OSDefineMetaClassAndStructors(SnapSAMTrackpadDevice, IOHIDDevice)
 OSDefineMetaClassAndStructors(SnapSAMBattery, IOPMPowerSource)
 OSDefineMetaClassAndStructors(SnapSAMHIDBus, IOService)
 
@@ -346,6 +400,180 @@ void SnapSAMPointer::handleReport(const uint8_t *data, size_t len)
               fReports, fScrolls, fPtp.mode, len ? (unsigned)data[0] : 0u, len);
 }
 
+/* ---- SnapSAMTrackpadDevice (native Apple MT2 IOHIDDevice) ---- */
+bool SnapSAMTrackpadDevice::initWithBus(SnapSAMHIDBus *bus)
+{
+    if (!IOHIDDevice::init(nullptr))
+        return false;
+    fBus = bus;
+    sam_mt2_init(&fMt2);
+    fQueryLock = IOLockAlloc();
+    fReportBuf = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, 0, SAM_MT2_MAX_REPORT_LEN);
+    if (!fQueryLock || !fReportBuf)
+        return false;
+    clock_get_uptime(&fStartUptime);
+    return true;
+}
+
+bool SnapSAMTrackpadDevice::handleStart(IOService *provider)
+{
+    if (provider != fBus || !fReportBuf || !fQueryLock)
+        return false;
+    if (!IOHIDDevice::handleStart(provider))
+        return false;
+    fReady = true;
+    IOLog(LOG_PREFIX "native MT2 trackpad started (VID=0x%04x PID=0x%04x)\n",
+          SAM_MT2_VENDOR_ID, SAM_MT2_PRODUCT_ID);
+    return true;
+}
+
+void SnapSAMTrackpadDevice::handleStop(IOService *provider)
+{
+    fReady = false;
+    IOHIDDevice::handleStop(provider);
+}
+
+void SnapSAMTrackpadDevice::free()
+{
+    OSSafeReleaseNULL(fReportBuf);
+    if (fQueryLock) {
+        IOLockFree(fQueryLock);
+        fQueryLock = nullptr;
+    }
+    IOHIDDevice::free();
+}
+
+IOReturn SnapSAMTrackpadDevice::newReportDescriptor(IOMemoryDescriptor **descriptor) const
+{
+    if (!descriptor)
+        return kIOReturnBadArgument;
+    size_t len = 0;
+    const uint8_t *desc = sam_mt2_report_descriptor(&len);
+    IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, 0, len);
+    if (!buf)
+        return kIOReturnNoMemory;
+    buf->writeBytes(0, desc, len);
+    *descriptor = buf;
+    return kIOReturnSuccess;
+}
+
+IOReturn SnapSAMTrackpadDevice::setReport(IOMemoryDescriptor *report, IOHIDReportType reportType, IOOptionBits options)
+{
+    uint8_t rid = (uint8_t)(options & 0xFFu);
+    uint8_t tmp[64];
+    size_t n = 0;
+    if (report) {
+        n = report->getLength();
+        if (n > sizeof(tmp))
+            n = sizeof(tmp);
+        if (n > 0)
+            report->readBytes(0, tmp, n);
+    }
+    IOLockLock(fQueryLock);
+    sam_mt2_handle_set_report(&fMt2, rid, tmp, n);
+    IOLockUnlock(fQueryLock);
+    if (fSetLogCount < 24u) {
+        fSetLogCount++;
+        IOLog(LOG_PREFIX "MT2 setReport type=%u rid=0x%02x len=%zu b0=0x%02x b1=0x%02x\n",
+              (unsigned)reportType, (unsigned)rid, n,
+              n > 0 ? (unsigned)tmp[0] : 0u, n > 1 ? (unsigned)tmp[1] : 0u);
+    }
+    return kIOReturnSuccess;
+}
+
+IOReturn SnapSAMTrackpadDevice::getReport(IOMemoryDescriptor *report, IOHIDReportType reportType, IOOptionBits options)
+{
+    if (!report)
+        return kIOReturnBadArgument;
+    uint8_t rid = (uint8_t)(options & 0xFFu);
+    uint8_t buf[80];
+    IOLockLock(fQueryLock);
+    size_t n = sam_mt2_handle_get_report(&fMt2, rid, buf, sizeof(buf));
+    IOLockUnlock(fQueryLock);
+    if (fGetLogCount < 24u) {
+        fGetLogCount++;
+        IOLog(LOG_PREFIX "MT2 getReport type=%u rid=0x%02x -> %zu bytes (cap=%zu)\n",
+              (unsigned)reportType, (unsigned)rid, n, (size_t)report->getLength());
+    }
+    if (n == 0u)
+        return kIOReturnUnsupported;
+    size_t cap = report->getLength();
+    size_t wlen = (n < cap) ? n : cap;
+    report->writeBytes(0, buf, wlen);
+    return kIOReturnSuccess;
+}
+
+uint64_t SnapSAMTrackpadDevice::nowMs() const
+{
+    uint64_t now = 0, ns = 0;
+    clock_get_uptime(&now);
+    uint64_t delta = (now >= fStartUptime) ? (now - fStartUptime) : 0ULL;
+    absolutetime_to_nanoseconds(delta, &ns);
+    return ns / 1000000ULL;
+}
+
+void SnapSAMTrackpadDevice::emitMt2(void *ctx, const uint8_t *pkt, size_t len)
+{
+    auto *self = static_cast<SnapSAMTrackpadDevice *>(ctx);
+    if (!self || !self->fReady || !self->fReportBuf || len == 0u || len > SAM_MT2_MAX_REPORT_LEN)
+        return;
+    bcopy(pkt, self->fReportBuf->getBytesNoCopy(), len);
+    self->fReportBuf->setLength(len);
+    self->fMt2Reports++;
+    self->handleReport(self->fReportBuf, kIOHIDReportTypeInput);
+}
+
+void SnapSAMTrackpadDevice::publishStats()
+{
+    OSDictionary *d = OSDictionary::withCapacity(10);
+    if (!d)
+        return;
+    auto put = [&](const char *k, uint32_t v) {
+        if (OSNumber *n = OSNumber::withNumber(v, 32)) {
+            d->setObject(k, n);
+            n->release();
+        }
+    };
+    put("PtpReports", fPtpReports);
+    put("Mt2Reports", fMt2Reports);
+    put("MaxRawContacts", fMt2.stat_max_raw_cc);
+    put("MaxMt2Fingers", fMt2.stat_max_mt2_fingers);
+    put("Cc3Packets", fMt2.stat_cc3_pkts);
+    put("ContMatched", fMt2.stat_cont_matched);
+    put("ContDropped", fMt2.stat_cont_dropped);
+    put("LastScanDelta", fMt2.stat_last_scan_delta);
+    put("LastForce", fMt2.stat_last_force);
+    setProperty("SnapSAMTrackpadStats", d);
+    d->release();
+}
+
+void SnapSAMTrackpadDevice::handlePtpReport(const uint8_t *data, size_t len)
+{
+    if (!fReady)
+        return;
+    fPtpReports++;
+    uint32_t prev_cc3 = fMt2.stat_cc3_pkts;
+    uint32_t prev_cm  = fMt2.stat_cont_matched;
+    uint64_t ms = nowMs();
+    sam_mt2_feed_ptp(&fMt2, data, len, ms, emitMt2, this);
+    if (fPtpReports == 1u || (fPtpReports % 200u) == 0u ||
+        (fMt2.stat_cc3_pkts != prev_cc3 && fMt2.stat_cc3_pkts <= 8u) ||
+        (fMt2.stat_cont_matched != prev_cm && fMt2.stat_cont_matched <= 8u)) {
+        publishStats();
+    }
+    if (fPtpReports == 1u || (fPtpReports % 400u) == 0u) {
+        IOLog(LOG_PREFIX "MT2 ptp=%u mt2_out=%u rid=0x%02x len=%zu\n",
+              fPtpReports, fMt2Reports, len ? (unsigned)data[0] : 0u, len);
+    }
+}
+
+void SnapSAMTrackpadDevice::releaseAll()
+{
+    if (!fReady)
+        return;
+    sam_mt2_release_all(&fMt2, nowMs(), emitMt2, this);
+}
+
 /* ---- SnapSAMHIDBus ---- */
 bool SnapSAMHIDBus::initUart()
 {
@@ -473,8 +701,14 @@ void SnapSAMHIDBus::drainAndParse()
                     } else if (cmd.tc == kTcHid && cmd.cid == 0x00u) {
                         if (cmd.iid == 1u && fKeyboard)
                             fKeyboard->handleReport(data, dlen);
-                        else if (cmd.iid == 3u && fPointer)
-                            fPointer->handleReport(data, dlen);
+                        else if (cmd.iid == 3u) {
+                            if (dlen == 4u && data[0] == 0x02u)
+                                fPtpConfirmed = false;
+                            if (fTrackpad)
+                                fTrackpad->handlePtpReport(data, dlen);
+                            else if (fPointer)
+                                fPointer->handleReport(data, dlen);
+                        }
                     } else if (cmd.tc == kTcHid && cmd.iid == 3u && cmd.cid == 0x02u && dlen >= 2u && data[0] == 0x84u) {
                         bool isPtp = (data[1] == 0x03u);
                         if (isPtp && !fPtpConfirmed) {
@@ -534,8 +768,8 @@ void SnapSAMHIDBus::onPoll(OSObject *owner, IOTimerEventSource *timer)
     auto *self = OSDynamicCast(SnapSAMHIDBus, owner);
     if (!self || self->fStopping) return;
     self->drainAndParse();
-    /* Poll SAM battery + AC every ~5 seconds (1250 ticks * 4 ms). */
-    if (++self->fPollTicks >= 1250u) {
+    /* Poll SAM battery + AC every ~5 seconds (2500 ticks * 2 ms). */
+    if (++self->fPollTicks >= 2500u) {
         self->fPollTicks = 0;
         self->pollBattery();
     }
@@ -569,10 +803,20 @@ bool SnapSAMHIDBus::start(IOService *provider)
         if (fKeyboard->start(this))
             fKeyboard->registerService();
     }
-    fPointer = new SnapSAMPointer;
-    if (fPointer && fPointer->initWithBus(this) && fPointer->attach(this)) {
-        if (fPointer->start(this))
-            fPointer->registerService();
+    uint32_t legacyMouse = 0;
+    PE_parse_boot_argn("sam_legacy_mouse", &legacyMouse, sizeof(legacyMouse));
+    if (SNAP_SAM_NATIVE_TRACKPAD && !legacyMouse) {
+        fTrackpad = new SnapSAMTrackpadDevice;
+        if (fTrackpad && fTrackpad->initWithBus(this) && fTrackpad->attach(this)) {
+            if (fTrackpad->start(this))
+                fTrackpad->registerService();
+        }
+    } else {
+        fPointer = new SnapSAMPointer;
+        if (fPointer && fPointer->initWithBus(this) && fPointer->attach(this)) {
+            if (fPointer->start(this))
+                fPointer->registerService();
+        }
     }
     bzero(&fBix, sizeof(fBix));
     bzero(&fBst, sizeof(fBst));
@@ -605,6 +849,7 @@ void SnapSAMHIDBus::stop(IOService *provider)
     fStopping = true;
     if (fTimer) fTimer->cancelTimeout();
     if (fKeyboard) fKeyboard->releaseAll();
+    if (fTrackpad) fTrackpad->releaseAll();
     if (fTimer && fWorkLoop) fWorkLoop->removeEventSource(fTimer);
     IOService::stop(provider);
 }
@@ -614,6 +859,7 @@ void SnapSAMHIDBus::free()
     OSSafeReleaseNULL(fTimer);
     OSSafeReleaseNULL(fKeyboard);
     OSSafeReleaseNULL(fPointer);
+    OSSafeReleaseNULL(fTrackpad);
     OSSafeReleaseNULL(fBattery);
     OSSafeReleaseNULL(fWorkLoop);
     OSSafeReleaseNULL(fMap);
