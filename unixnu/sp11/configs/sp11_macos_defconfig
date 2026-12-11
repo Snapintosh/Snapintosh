@@ -13,7 +13,7 @@ CONFIG_XNU_SOURCE_PTHREAD=y
 CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
 CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
 CONFIG_XNU_SHENG_PMGR=y
-CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/sp11-stage1-stubs/libSP11Stage1Stubs.a -Wl,-force_load,{tree}/build/sp11-stage2/libSP11Nvme.a -Wl,-force_load,{tree}/build/sp11-stage2/libSP11SamHid.a"
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/sp11-stage1-stubs/libSP11Stage1Stubs.a -Wl,-force_load,{tree}/build/sp11-stage2/libSP11Nvme.a -Wl,-force_load,{tree}/build/sp11-stage2/libSP11SamHid.a -Wl,-force_load,{tree}/build/sp11-stage3/libSP11Display.a -Wl,-force_load,{tree}/build/sp11-stage3/libSP11Adreno.a -Wl,-force_load,{tree}/build/sp11-stage3/libSP11BtUart.a -Wl,-force_load,{tree}/build/sp11-stage3/libSP11Wifi.a"
 
 # Core ARM64 platform and 12-core Hamoa CPU/GICv3 support
 CONFIG_XNU_ARM_DT_PLATFORM=y

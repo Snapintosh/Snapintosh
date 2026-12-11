@@ -47,16 +47,22 @@ __attribute__((weak)) volatile int32_t native_owner_root_mount_device = -1; /* N
 PMGR_HOOK_CPP = """/* SPDX-License-Identifier: MIT */
 extern "C" {
 
-/* Stage 2 opt-in attach entrypoints (dormant unless sp11-nvme=1 / sp11-sam-hid=1 boot-args). */
+/* Stage 2 & 3 opt-in attach entrypoints (dormant unless matching boot-args are passed). */
 extern int sp11_nvme_service_attach(void) __attribute__((weak));
 extern int sp11_sam_service_attach(void) __attribute__((weak));
+extern int sp11_display_service_attach(void) __attribute__((weak));
+extern int sp11_adreno_service_attach(void) __attribute__((weak));
+extern int sp11_bt_service_attach(void) __attribute__((weak));
+extern int sp11_wifi_service_attach(void) __attribute__((weak));
 
 void sheng_pmgr_run(void)
 {
-    if (sp11_nvme_service_attach)
-        (void)sp11_nvme_service_attach();
-    if (sp11_sam_service_attach)
-        (void)sp11_sam_service_attach();
+    if (sp11_nvme_service_attach)    (void)sp11_nvme_service_attach();
+    if (sp11_sam_service_attach)     (void)sp11_sam_service_attach();
+    if (sp11_display_service_attach) (void)sp11_display_service_attach();
+    if (sp11_adreno_service_attach)  (void)sp11_adreno_service_attach();
+    if (sp11_bt_service_attach)      (void)sp11_bt_service_attach();
+    if (sp11_wifi_service_attach)    (void)sp11_wifi_service_attach();
 }
 
 }

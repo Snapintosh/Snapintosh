@@ -122,7 +122,14 @@ evidence = []
 id = "display"
 status = "planned"
 components = ["DarwinBoot"]
-paths = ["unixnu/sp11/dts/sp11_denali.dts", "unixnu/sp11/include/sp11_hw_map.h"]
+paths = [
+  "dts/sp11_denali.dts",
+  "include/sp11_hw_map.h",
+  "drivers/display/sp11_display_core.h",
+  "drivers/display/sp11_display_core.c",
+  "drivers/display/SP11DisplayService.cpp",
+  "scripts/build-sp11-stage3-drivers.py",
+]
 inputs = ["UEFI GOP framebuffer (2880x1920 BGRA8888)", "ATNA30DW01-1 OLED on mdss_dp3"]
 configuration = ["Stage 1: GOP vc-text=1 console", "Stage 3: DPU 9.2 INTF_5 (0x0ae3a000), CTL_0 (0x0ae16000, MERGE_3D_ACTIVE=1), DP3 (0x0aea0000), DP3_AUX (0x0aea0200)"]
 procedure = ["Verify GOP console at Stage 1; in Stage 3 port 60<->120 Hz seamless timing toggle + DPCD PWM backlight."]
@@ -166,7 +173,15 @@ evidence = []
 id = "gpu"
 status = "planned"
 components = []
-paths = ["unixnu/sp11/dts/sp11_denali.dts", "unixnu/sp11/include/sp11_hw_map.h", "unixnu/sp11/patches/manifest.json"]
+paths = [
+  "dts/sp11_denali.dts",
+  "include/sp11_hw_map.h",
+  "patches/manifest.json",
+  "drivers/gpu/sp11_adreno_core.h",
+  "drivers/gpu/sp11_adreno_core.c",
+  "drivers/gpu/SP11AdrenoService.cpp",
+  "scripts/build-sp11-stage3-drivers.py",
+]
 inputs = ["Local linux-firmware gen70500_sqe.fw + gen70500_gmu.bin (never committed)"]
 configuration = ["Adreno X1-85 chip_id=0x43050c01 (gen70500), GPU 0x03d00000, GMU 0x03d6a000, RSCC 0x03d50000, CX_MISC 0x03d9e000, SMMU 0x03da0000, SPI 300", "Safe OPP 4 (687 MHz) initial ceiling", "A7xx fixes: has_fs_tex_prefetch=false, BUFFERS_IN_SYSMEM=3, shared RB_VIEWPORT_ZCLAMP"]
 procedure = ["Stage 3: choose Path 3A (extend NativeMetal + Adreno740 for 0x43050c01) or Path 3B (EL1 static archive for Snapintosh AdrenoX2 + air2ir3)."]
@@ -184,7 +199,14 @@ evidence = []
 id = "network"
 status = "planned"
 components = []
-paths = ["unixnu/sp11/dts/sp11_denali.dts", "unixnu/sp11/include/sp11_hw_map.h"]
+paths = [
+  "dts/sp11_denali.dts",
+  "include/sp11_hw_map.h",
+  "drivers/wifi/sp11_wcn7850_core.h",
+  "drivers/wifi/sp11_wcn7850_core.c",
+  "drivers/wifi/SP11WifiService.cpp",
+  "scripts/build-sp11-stage3-drivers.py",
+]
 inputs = ["Local linux-firmware ath12k/WCN7850/hw2.0 + board file (never committed)"]
 configuration = ["WCN7850 PCIe4 (17cb:1107), ECAM RP 0x7C000000, BAR0 0x7C400000, GCC_PCIE_4_GDSC 0x0016B004, PARF_LTSSM 0x01C081B0", "GPIOs: VREG_WCN_3P3=214, WLAN_EN=117, PERST_N=146, CLKREQ_N=147, WAKE_N=148"]
 procedure = ["Stage 3: evaluate porting Snapintosh drivers/snap-qcc2072 (verified on SP11) vs UniXNU Ath12kWifi."]
@@ -201,7 +223,15 @@ evidence = []
 id = "bluetooth"
 status = "planned"
 components = []
-paths = ["unixnu/sp11/dts/sp11_denali.dts", "unixnu/sp11/include/sp11_hw_map.h", "unixnu/sp11/patches/manifest.json"]
+paths = [
+  "dts/sp11_denali.dts",
+  "include/sp11_hw_map.h",
+  "patches/manifest.json",
+  "drivers/bluetooth/sp11_bt_uart14.h",
+  "drivers/bluetooth/sp11_bt_uart14.c",
+  "drivers/bluetooth/SP11BtService.cpp",
+  "scripts/build-sp11-stage3-drivers.py",
+]
 inputs = ["Local qca/hmtbtfw20.tlv + qca/hmtnv20.bin (never committed)"]
 configuration = ["WCN7850 BT 5.4 (SoC ID 0x40170200 v2.0, Board ID 0x0000) on GENI UART14 (0x00A98000, QUP1 SE6, SPI 806 / INTID 838)", "GCC+0x52008 vote 0x103C0000 (bit 28), cmd_rcgr 0x18770, halt_reg 0x18764", "GPIOs 56..59 func 1 qup1_se6; BT_EN=116, WLAN_EN=117, WCN_SW_EN=214 HIGH from UEFI", "115200 -> 0xFC48 0x11 -> 3.2 Mbaud (51.2 MHz / 16) or 3.0 Mbaud (48 MHz / 16) fallback", "H4 /dev/cu.BLTH + boot-arg bt-transport-override=1 (stock bluetoothd) / bluetooth=1 (QcaBluetooth)"]
 procedure = ["Stage 3: keep UniXNU/QcaBluetooth (GPL-2.0-only core + APSL-2.0 transport) strictly opt-in and license-isolated, or write an MIT H4 tty driver from verified facts."]
