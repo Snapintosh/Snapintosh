@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / 'probes'))
 sys.path.insert(0, str(ROOT / 'tools'))
 
 import q1n1proxy as qp        # noqa: E402
+import sp11_cpucp_preflight as cpucp_preflight
 import sp11gpu                # noqa: E402
 import xnuboot as xb          # noqa: E402
 import adreno                 # noqa: E402
@@ -68,6 +69,57 @@ def find_launch_ext(p: qp.Proxy) -> tuple[int, dict]:
     if magic != LAUNCH_EXT_MAGIC or ver != 1:
         raise RuntimeError(f'Q1N1-CDC launch extension missing (magic={magic:#x})')
     return fn_pa, info
+
+
+def empty_syscfg_v2_blob() -> bytes:
+    """Return a minimal 24-byte empty Apple SysCfg v2 header ('SCfg' LE, 0 entries).
+
+    libMobileGestalt reads IODeviceTree:/chosen/syscfg-v2-data first; when absent it blocks every
+    AppKit launch for 5.0 s waiting on AppleDiagnosticDataAccessReadOnly.
+    """
+    return struct.pack('<6I', 0x53436667, 24, 24, 0x00020000, 0, 0)
+
+
+def capture_panel(p: qp.Proxy, info: dict, output: Path) -> dict[str, int | str]:
+    from PIL import Image
+
+    width = info['fb_width']
+    height = info['fb_height']
+    stride_pixels = info.get('fb_stride', width)
+    pixel_format = info.get('fb_format', 0)
+    if pixel_format not in (0, 1):
+        raise RuntimeError(f'unsupported framebuffer format {pixel_format}')
+    if width <= 0 or height <= 0 or stride_pixels < width:
+        raise RuntimeError(
+            f'invalid framebuffer geometry {width}x{height}, stride={stride_pixels}'
+        )
+    stride = stride_pixels * 4
+    size = stride * height
+    chunks = []
+    for offset in range(0, size, 65536):
+        count = min(65536, size - offset)
+        data = p.readmem(info['fb_base'] + offset, count)
+        if len(data) != count:
+            raise RuntimeError(f'short framebuffer read at {offset:#x}: {len(data)}')
+        chunks.append(data)
+    pixels = b''.join(chunks)
+    image = Image.frombytes(
+        'RGB',
+        (width, height),
+        pixels,
+        'raw',
+        'RGBX' if pixel_format == 0 else 'BGRX',
+        stride,
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    image.save(output)
+    return {
+        'path': str(output.resolve()),
+        'width': width,
+        'height': height,
+        'stride': stride,
+        'bytes': size,
+    }
 
 
 def verify_conv_mem(p: qp.Proxy, info: dict, ranges: list[tuple[int, int]]) -> None:
@@ -159,31 +211,38 @@ def read_guest_va(p: qp.Proxy, root_pa: int, va: int, size: int) -> bytes:
     return bytes(out)
 
 
-def dump_msgbuf_and_kexts(p: qp.Proxy, root_pa: int, out_txt: Path) -> None:
-    import importlib.util
-    spec = importlib.util.spec_from_file_location('kcsym', ROOT / 'tools/kc-symbolicate.py')
-    kcsym = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(kcsym)
-    sym = kcsym.Symbolicator()
-    def translate(kdk_va: int) -> int:
-        for name, (k0, sz) in sym.kdk_segs.items():
-            if k0 <= kdk_va < k0 + sz:
-                return sym.kc_segs[name][0] + (kdk_va - k0)
-        raise RuntimeError(f'cannot translate {kdk_va:#x}')
+def dump_msgbuf_and_kexts(p: qp.Proxy, root_pa: int, out_txt: Path, *, t6041: bool = False) -> None:
+    if t6041:
+        import t6041_12c
+        mbp_addr = t6041_12c.J616C_MSGBUFP_VA
+        kext_addr = t6041_12c.J616C_KEXT_SUMMARIES_VA
+    else:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('kcsym', ROOT / 'tools/kc-symbolicate.py')
+        kcsym = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(kcsym)
+        sym = kcsym.Symbolicator()
+        def translate(kdk_va: int) -> int:
+            for name, (k0, sz) in sym.kdk_segs.items():
+                if k0 <= kdk_va < k0 + sz:
+                    return sym.kc_segs[name][0] + (kdk_va - k0)
+            raise RuntimeError(f'cannot translate {kdk_va:#x}')
 
-    # Fast nm lookup for our 3 symbols in one call
-    import subprocess
-    nm_out = subprocess.check_output(
-        ['nm', '/Library/Developer/KDKs/KDK_27.0_26A428.kdk/System/Library/Kernels/kernel.release.t8140.dSYM/Contents/Resources/DWARF/kernel.release.t8140'],
-        text=True,
-    )
-    want = {'_msgbuf': None, '_msgbufp': None, '_gLoadedKextSummaries': None}
-    for row in nm_out.splitlines():
-        parts = row.split()
-        if len(parts) >= 3 and parts[2] in want:
-            want[parts[2]] = int(parts[0], 16)
+        # Fast nm lookup for our 3 symbols in one call
+        import subprocess
+        nm_out = subprocess.check_output(
+            ['nm', '/Library/Developer/KDKs/KDK_27.0_26A428.kdk/System/Library/Kernels/kernel.release.t8140.dSYM/Contents/Resources/DWARF/kernel.release.t8140'],
+            text=True,
+        )
+        want = {'_msgbuf': None, '_msgbufp': None, '_gLoadedKextSummaries': None}
+        for row in nm_out.splitlines():
+            parts = row.split()
+            if len(parts) >= 3 and parts[2] in want:
+                want[parts[2]] = int(parts[0], 16)
+        mbp_addr = translate(want['_msgbufp'])
+        kext_addr = translate(want['_gLoadedKextSummaries'])
 
-    mbp_va = struct.unpack('<Q', read_guest_va(p, root_pa, translate(want['_msgbufp']), 8))[0]
+    mbp_va = struct.unpack('<Q', read_guest_va(p, root_pa, mbp_addr, 8))[0]
     hdr = read_guest_va(p, root_pa, mbp_va, 32)
     magic, size, bufx, bufr, buf_va = struct.unpack('<IIIIQ', hdr[:24])
     print(f'MSGBUF: hdr_va={mbp_va:#x} magic={magic:#x} size={size} bufx={bufx} bufr={bufr} buf_va={buf_va:#x}')
@@ -195,14 +254,14 @@ def dump_msgbuf_and_kexts(p: qp.Proxy, root_pa: int, out_txt: Path) -> None:
         print(f'Saved {len(text)} chars of ordered msgbuf -> {out_txt}')
         interesting = [
             ln for ln in text.splitlines()
-            if any(k in ln for k in ('Adreno', 'adreno', 'IOGPU', 'IOMFB', 'IOMobile', 'SNAP', 'AuxKC', 'KextLog', 'panic', 'Panic', 'disp0', 'PE_Video', 'Framebuffer'))
+            if any(k in ln for k in ('Adreno', 'adreno', 'IOGPU', 'IOMFB', 'IOMobile', 'SNAP', 'AuxKC', 'KextLog', 'panic', 'Panic', 'disp0', 'PE_Video', 'Framebuffer', 'QCC2072', 'WCN7850', 'IO80211', 'airport', 'Skywalk', 'en0', 'SnapSAMHID'))
         ]
         print(f'--- Interesting msgbuf lines ({len(interesting)}) ---')
         for ln in interesting[:80]:
             print('  ' + ln)
 
     # Also list loaded kexts containing Snap/Adreno
-    ks_ptr = struct.unpack('<Q', read_guest_va(p, root_pa, translate(want['_gLoadedKextSummaries']), 8))[0]
+    ks_ptr = struct.unpack('<Q', read_guest_va(p, root_pa, kext_addr, 8))[0]
     if ks_ptr:
         k_hdr = read_guest_va(p, root_pa, ks_ptr, 16)
         ver, entry_sz, num = struct.unpack('<III', k_hdr[:12])
@@ -239,23 +298,40 @@ def main() -> int:
     ap.add_argument('--nvme-unsealed', action='store_true', help='omit system-volume-auth-blob so apfs.kext uses volume root-to-snapshot or /chosen/root-snapshot-name with ARV disabled')
     ap.add_argument('--nvme-writable', action='store_true', help='enable read/write inside GPT entry #5 (strictly clamped by nvmeh_sp11_adopt)')
     ap.add_argument('--sam-input', action='store_true', help='enable SP11 Type Cover SAM UART2 (0x00B88000, 64 MHz / 4 Mbaud) passthrough for SnapSAMHID.kext')
-    ap.add_argument('--smp-cores', type=int, default=0, help='enable real SP11 PSCI SMP with N physical Oryon v1 cores (2..6; 0 = single-core default)')
+    ap.add_argument('--smp-cores', type=int, default=0, help='enable real SP11 PSCI SMP with N physical Oryon v1 cores (2..12; 0 = single-core default)')
+    ap.add_argument('--t6041-12c', action='store_true', help='boot opt-in 12-core T6041 (J616cAP / mac16j) kernelcache + 3x4 DT for 12 Oryon v1 cores')
     ap.add_argument('--guest-ram-gb', type=int, default=6, help='guest DRAM size in GiB (6..27; default 6)')
     ap.add_argument('--user-4k', action='store_true', help='patch XNU for 4 KiB user pmaps (pairs with SNAP_USER_HW_WALK=1 monitor)')
     ap.add_argument('--sysreg-zero', action='store_true', help='patch redundant zeroed kernel sysreg traps')
     ap.add_argument('--refmod-skip', action='store_true', help='patch NOFLUSH reference-clear SPTM calls to NOP')
     ap.add_argument('--park-table', default='0xfd0000400', help='Cluster-1 EL2 WFE park table PA (default 0xfd0000400)')
     ap.add_argument('--trust-additions', default='', help='JSON list of trustcache additions (cdhash/category/flags)')
+    ap.add_argument('--dt-syscfg-empty', action='store_true',
+                    help='publish an empty 24-byte SCfg header at DT /chosen/syscfg-v2-data so libMobileGestalt does not stall 5s waiting for AppleDiagnosticDataAccessReadOnly')
     ap.add_argument('--no-cache', action='store_true', help='force full RAMDisk+ISC upload instead of spot-check cache')
     ap.add_argument('--watchdog', type=int, default=90, help='guest time box in seconds')
+    ap.add_argument('--early-stop-delay', type=int, metavar='SECONDS',
+                    help='stop this run after the first successful AdrenoDisplay present plus SECONDS')
+    ap.add_argument('--capture-panel', type=Path, metavar='PNG',
+                    help='capture the live GOP framebuffer after the monitor stops')
     ap.add_argument('--extra-boot-args', default='', help='extra words appended to boot-args')
     ap.add_argument('--gpu-opp', type=int, default=1, help='Adreno X1-85 GPU OPP index (1=300MHz default, 2=390MHz, 3=550MHz, 4=687MHz)')
+    ap.add_argument('--cpu-dvfs-preflight', action='store_true',
+                    help='require CPUCP SCMI discovery and park NCC0..2 at OPP 1 (806.4 MHz) before launch')
+    ap.add_argument('--gpu-dvfs', action='store_true', help='opt-in EL2 SNAP_GPU_DVFS: leave GMU at OPP 1 (300 MHz) with 1..--gpu-opp table & host record')
     ap.add_argument('--gpu-va-wide', action='store_true', help='enable 16 GiB CB0 T0SZ=30 GPU VA window (pairs with ADRENO_VA_WIDE=1 / SNAP_ADRENO_COHERENT=1)')
     ap.add_argument('--present-beam', action='store_true', help='expose read-only DPU INTF_5 page (0x0AE3A000) for ADRENO_BEAM=1 / ADRENO_PRESENT_EARLY_DONE=1')
+    ap.add_argument('--refresh', type=int, choices=(60, 120), default=60, help='panel refresh rate (default 60; 120 switches INTF_5+DP3 to EDID preferred Vtotal=1952 and always reverts to 60 on exit)')
+    ap.add_argument('--wifi-wcn7850', action='store_true', help='enable opt-in SP11 WCN7850 (17cb:1107) Wi-Fi 7 passthrough for SnapintoshQCC2072.kext')
+    ap.add_argument('--bt-wcn7850', action='store_true', help='enable opt-in SP11 WCN7850 Bluetooth @ 3.2 Mbaud on UART14 (0x00A98000) for SnapBTUART.kext (/dev/cu.BLTH)')
+    ap.add_argument('--bt-fw-dir', default=str(ROOT / 'build/sp11-bt-fw'), help='local directory containing hmtbtfw20.tlv and hmtnv20.bin')
+    ap.add_argument('--stop-on-panic', action='store_true', help='set let_panic=False so monitor captures OUT_PANIC_REGS on first panic')
     ap.add_argument('--no-gpu', action='store_true', help='skip sp11gpu.py up (for non-Adreno profiles)')
     ap.add_argument('--keep-gpu', action='store_true', help='do not quiesce GPU after monitor returns')
     ap.add_argument('--msgbuf-out', default='/tmp/sp11-live-msgbuf.txt')
     ap.add_argument('--adopt-out', default=str(ROOT / 'build/sp11-live-adopt.json'))
+    ap.add_argument('--report-out', type=Path, default=None,
+                    help='optional path to save the raw 64 KiB EL2 monitor report (for dvfs_report.py)')
     args = ap.parse_args()
 
     if not (6 <= args.guest_ram_gb <= 27):
@@ -263,7 +339,10 @@ def main() -> int:
     guest_size = args.guest_ram_gb << 30
     reserve_size = RESERVE_SIZE if args.guest_ram_gb == 6 else max(RESERVE_SIZE, xb.bootstrap_reserve(guest_size))
     work_base = (GUEST_BASE + guest_size + reserve_size + 0xFFFF) & ~0xFFFF
-    work_size = WORK_SIZE
+    # 12-core T6041 + 26 GiB guest + SNAP_USER_JIT 4-variant HW_WALK copies need
+    # >240 MiB to keep arena_available well above SNAP_ARENA_RESERVE_PAGES (2048)
+    # so FINE_LOCKS stays engaged across all 12 cores.
+    work_size = 0x1e000000 if (args.t6041_12c and args.guest_ram_gb <= 26) else WORK_SIZE
     # When --gpu-va-wide is enabled, reserve ~32 MiB after ANS2 for xb.gpu_pool_reservation().
     extra_pool_gap = 0x03000000 if args.gpu_va_wide else 0
     scratch_base = SCRATCH_BASE if (args.guest_ram_gb == 6 and not args.gpu_va_wide) else ((work_base + work_size + 0x01000000 + extra_pool_gap + 0xFFFFF) & ~0xFFFFF)
@@ -286,6 +365,14 @@ def main() -> int:
         (park_table_pa & ~0xFFF, (park_table_pa & ~0xFFF) + 0x1000),
     ])
 
+    if args.cpu_dvfs_preflight or cpucp_preflight.monitor_requires_preflight(args.monitor):
+        print('=== Step 0: CPUCP SCMI preflight (read protocol, park NCC0..2 at 806.4 MHz, verify LEVEL_GET) ===',
+              flush=True)
+        cpucp = cpucp_preflight.preflight(p, ROOT)
+        print(f'CPUCP preflight PASS: {cpucp["vendor"]} {cpucp["perf_version"]} '
+              f'LEVEL_GET={cpucp["published_level"]} doorbell_writes={len(cpucp["mmio_writes"])}',
+              flush=True)
+
     adopt_rec = None
     if not args.no_gpu:
         print(f'=== Step 1: Bringing Adreno X1-85 live (arena {gpu_arena_base:#x}, {gpu_arena_size >> 20} MiB{", VA_WIDE" if args.gpu_va_wide else ""}) ===', flush=True)
@@ -296,6 +383,7 @@ def main() -> int:
             arena=hex(gpu_arena_base),
             max_temp=75.0,
             gpu_opp=args.gpu_opp,
+            gpu_dvfs=args.gpu_dvfs,
             va_wide=args.gpu_va_wide,
         )
         up_out: dict = {}
@@ -305,12 +393,16 @@ def main() -> int:
         sess.wr32(sp11gpu.SMMU_CB_BASE + sp11gpu.SMMU_CB_FSR, 0xFFFFFFFF)
         opp_mhz = sp11gpu.X1E_GPU_OPPS[args.gpu_opp - 1][0] // 1_000_000
         gpu_temp = max(sp11gpu.read_tsens3_gpu(sess))
-        print(f'GPU LIVE ({opp_mhz} MHz, OPP {args.gpu_opp}, {gpu_temp:.1f}C): chip_id={up_out["chip_id"]} gx={up_out["gx_status"]} secvid={up_out["secvid"]} fence={up_out["fence"]} cb0={up_out["cb0_ttbr0"]}', flush=True)
+        mode_tag = f'DVFS 300..{opp_mhz} MHz, ceiling OPP {args.gpu_opp}' if args.gpu_dvfs else f'{opp_mhz} MHz, OPP {args.gpu_opp}'
+        print(f'GPU LIVE ({mode_tag}, {gpu_temp:.1f}C): chip_id={up_out["chip_id"]} gx={up_out["gx_status"]} secvid={up_out["secvid"]} fence={up_out["fence"]} cb0={up_out["cb0_ttbr0"]}', flush=True)
         adopt_rec = json.loads(Path(args.adopt_out).read_text())
 
     win_rec = json.loads(Path(args.nvme_window).read_text()) if args.nvme_window else None
     ans_base = None
     sam_saved = None
+    wifi_saved = None
+    bt_saved = None
+    refresh_saved = None
     if args.sam_input:
         # Vote GCC_QUPV3_WRAP0_S2_CLK ON and program plain RCG to 64 MHz (4,000,000 baud for SAM UART2)
         G = 0x00100000
@@ -337,8 +429,99 @@ def main() -> int:
         sam_saved = (voted_here, s_cfg, s_m, s_n, s_d)
         print(f'SAM UART2 clock LIVE: CBCR={p.read32(CBCR):#010x} RCG_CFG={p.read32(RCG_CFG):#010x} (64 MHz / 4 Mbaud)', flush=True)
     try:
+        if args.wifi_wcn7850:
+            import secrets, qcc2072wifi
+            qcc2072wifi.configure_wcn7850()
+            verify_conv_mem(p, info, [qcc2072wifi.RESERVATION])
+            RP_ECAM = 0x7C000000
+            EP_ECAM = qcc2072wifi.ECAM_PA
+            BAR0 = qcc2072wifi.BAR0_PA
+            vid_did = p.read32(EP_ECAM)
+            subsys = p.read32(EP_ECAM + 0x2C)
+            smmu_cr0 = p.read32(qcc2072wifi.SMMU + 0x20)
+            if vid_did != qcc2072wifi.PCI_ID or subsys != qcc2072wifi.PCI_SUBSYSTEM:
+                raise RuntimeError(f'WCN7850 ID mismatch: vid_did={vid_did:#x} subsys={subsys:#x}')
+            if smmu_cr0 & 1:
+                raise RuntimeError(f'PCIe SMMU not in bypass (CR0={smmu_cr0:#x})')
+            rp_cmd_orig = p.read32(RP_ECAM + 4) & 0xFFFF
+            ep_cmd_orig = p.read32(EP_ECAM + 4) & 0xFFFF
+            wifi_saved = (RP_ECAM, EP_ECAM, BAR0, rp_cmd_orig, ep_cmd_orig)
+            p.write32(RP_ECAM + 4, (p.read32(RP_ECAM + 4) & 0xFFFF0000) | ((rp_cmd_orig | 0x6) & 0xFFFF))
+            p.write32(EP_ECAM + 4, (p.read32(EP_ECAM + 4) & 0xFFFF0000) | 0x2)
+            bhioff = p.read32(BAR0 + 0x28)
+            ee = p.read32(BAR0 + bhioff + 0x28) if 0 < bhioff < 0x1000 else 0xFFFFFFFF
+            if ee != 0:
+                print(f'WCN7850 not in PBL (EE={ee:#x}), running SoC global reset...', flush=True)
+                p.write32(BAR0 + 0x3008, 1)
+                time.sleep(0.05)
+                p.write32(BAR0 + 0x38, 2)
+                time.sleep(0.15)
+                bhioff = p.read32(BAR0 + 0x28)
+                ee = p.read32(BAR0 + bhioff + 0x28) if 0 < bhioff < 0x1000 else 0xFFFFFFFF
+                if ee != 0:
+                    raise RuntimeError(f'WCN7850 reset did not reach PBL (EE={ee:#x})')
+            wcn_inputs = qcc2072wifi.load_inputs(ROOT / 'build/fw-wcn7850')
+            wcn_spec = qcc2072wifi.Spec(1, secrets.randbits(63) | 1, GUEST_BASE, guest_size + reserve_size)
+            wcn_grant = qcc2072wifi.grant(wcn_spec, wcn_inputs)
+            xb.QCC2072_WIFI = wcn_grant
+            offs = qcc2072wifi.offsets(wcn_inputs)
+            prefix = bytearray(offs['allocate'] + 0x10000)
+            for name, key in zip(qcc2072wifi.INPUTS, ('firmware', 'board', 'regdb')):
+                at, ln = offs[key]
+                prefix[at:at + ln] = wcn_inputs[name]
+            t_w0 = time.monotonic()
+            for chunk_off in range(0, len(prefix), 0x100000):
+                blk = bytes(prefix[chunk_off:chunk_off + 0x100000])
+                p.writemem(qcc2072wifi.DMA_PA + chunk_off, blk)
+                p.request(0x308, qcc2072wifi.DMA_PA + chunk_off, len(blk))
+            ctrl_page = qcc2072wifi.control_payload(wcn_grant.record)
+            p.writemem(qcc2072wifi.CONTROL_PA, ctrl_page)
+            p.request(0x308, qcc2072wifi.CONTROL_PA, len(ctrl_page))
+            bar2_zero = bytes(0x4000)
+            p.writemem(qcc2072wifi.BAR2_PA, bar2_zero)
+            p.request(0x308, qcc2072wifi.BAR2_PA, len(bar2_zero))
+            print(f'WCN7850 Wi-Fi 7 LIVE (PBL EE=0, BAR0={BAR0:#x}, DMA={qcc2072wifi.DMA_PA:#x} +{len(prefix)>>20} MiB staged in {time.monotonic()-t_w0:.1f}s)', flush=True)
+        else:
+            xb.QCC2072_WIFI = None
         print('=== Step 2: Building guest image via probes/xnuboot.py ===', flush=True)
-        if args.profile == 'j700ap-26A428-m1-quiet-rtc-acm-sep-xars-adreno-sp11':
+        if args.t6041_12c:
+            from dataclasses import replace
+            import t6041_12c
+            prof = t6041_12c.activate(xb)
+            if win_rec is not None and args.nvme_installed:
+                inst_root = prof.installed_root
+                vol_uuid = args.nvme_root_uuid or win_rec.get('root_volume_uuid') or inst_root.system_uuid
+                vg_uuid = args.nvme_vg_uuid or win_rec.get('volume_group_uuid') or inst_root.volume_group_uuid
+                snap_name = args.nvme_root_snapshot or win_rec.get('root_snapshot_name') or inst_root.root_snapshot_name
+                ans_spec = replace(
+                    prof.ans_boot,
+                    disk_sha256='',
+                    disk_bytes=win_rec['bytes'],
+                    window=True,
+                    window_guid=win_rec['partition_guid'],
+                    window_gpt=(
+                        '3b87a001-5b11-4a01-9c01-000000000001',
+                        '3b87a001-5b11-4a01-9c01-000000000002',
+                        '3b87a001-5b11-4a01-9c01-000000000003',
+                    ),
+                )
+                prof = replace(
+                    prof,
+                    ans_boot=ans_spec,
+                    installed_root=replace(
+                        inst_root,
+                        system_uuid=vol_uuid,
+                        volume_group_uuid=vg_uuid,
+                        root_snapshot_name=snap_name,
+                    ),
+                )
+            if args.sam_input or args.bt_wcn7850:
+                import i2cinput
+                prof = replace(prof, i2c_input=i2cinput.I2CInputSpec(
+                    keyboard=bool(args.sam_input), touchpad=False, poll_us=4000,
+                    sam_sp11=bool(args.sam_input), bt_uart_sp11=bool(args.bt_wcn7850)))
+            xb.GUEST_PROFILE = prof
+        elif args.profile == 'j700ap-26A428-m1-quiet-rtc-acm-sep-xars-adreno-sp11':
             from dataclasses import replace
             import guestprofile as gp
             if win_rec is not None and args.nvme_installed:
@@ -438,6 +621,28 @@ def main() -> int:
                 xb.GUEST_PROFILE = prof
         else:
             xb.configure_guest(args.profile)
+        if work_size != WORK_SIZE:
+            import monitor_work
+            monitor_work.WORK_SIZE = work_size
+            monitor_work.WORK_PAGES = work_size >> 12
+        early_words = None
+        if args.early_stop_delay is not None:
+            import early_stop as early_stop_tool
+            if not 0 <= args.early_stop_delay <= early_stop_tool.DELAY_LIMIT:
+                raise ValueError(
+                    f'--early-stop-delay outside 0..{early_stop_tool.DELAY_LIMIT}'
+                )
+            early = early_stop_tool.Settings(
+                early_stop_tool.F_GUEST,
+                args.early_stop_delay,
+                args.early_stop_delay,
+                early_stop_tool.DEFAULT_POLL_MS,
+                0,
+            )
+            xb.EARLY_STOP = early
+            early_words = early.params_words()
+        else:
+            xb.EARLY_STOP = None
         xb.configure_txm_arena()
         xb.configure_adreno_va_wide(args.gpu_va_wide)
         xb.DISPLAY_TIMING = displaytiming.SPEC if args.present_beam else None
@@ -455,6 +660,42 @@ def main() -> int:
             xb.BOOT_CMDLINE += ' -s'
         if args.extra_boot_args:
             xb.BOOT_CMDLINE += ' ' + args.extra_boot_args.strip()
+        if args.bt_wcn7850:
+            import sp11_bt_wcn7850
+            bt_saved = sp11_bt_wcn7850.bring_up_wcn7850_bt(p, info, Path(args.bt_fw_dir))
+            if 'bt-transport-override=' not in xb.BOOT_CMDLINE:
+                xb.BOOT_CMDLINE += ' bt-transport-override=3'
+        if args.refresh == 120:
+            INTF5, DP3, CTL0 = 0x0AE3A000, 0x0AEA0400, 0x0AE16000
+            # Exact DisplayID 2.0 Type VII preferred timing #1 from ATNA30DW01-1 EDID
+            # (2880x1920 @ 120.0002 Hz, same 712.091 MHz pixel clock & 4-lane HBR3 link).
+            targets = [
+                (INTF5 + 0x00C, 0x005A8C00, 0x002D4600),
+                (INTF5 + 0x01C, 0x002E0450, 0x0000BE50),
+                (INTF5 + 0x024, 0x005A8BFF, 0x002D45FF),
+                (DP3 + 0x01C,   0x0F400BE0, 0x07A00BE0),
+                (DP3 + 0x020,   0x07B80080, 0x00180080),
+            ]
+            captured = [(addr, p.read32(addr), want_old, want_new) for addr, want_old, want_new in targets]
+            if any(cur != want_old for _, cur, want_old, _ in captured):
+                raise RuntimeError(f'120 Hz precheck failed: unexpected 60 Hz timing registers {[(hex(a), hex(c), hex(o)) for a, c, o, _ in captured]}')
+            refresh_saved = [(addr, cur) for addr, cur, _, _ in captured]
+            for addr, _, _, newv in captured:
+                p.write32(addr, newv)
+            p.write32(CTL0 + 0x110, 0x20)
+            p.write32(CTL0 + 0x018, 0x80000000)
+            time.sleep(0.08)
+            t0 = time.monotonic()
+            fc0 = p.read32(INTF5 + 0x0AC)
+            time.sleep(0.25)
+            fc1 = p.read32(INTF5 + 0x0AC)
+            hz = ((fc1 - fc0) & 0xFFFFFFFF) / max(time.monotonic() - t0, 1e-6)
+            undr = p.read32(INTF5 + 0x0BC)
+            if not (115.0 <= hz <= 125.0) or undr != 0:
+                raise RuntimeError(f'120 Hz verification failed: hz={hz:.2f} undr={undr:#x}')
+            print(f'Display 120 Hz LIVE: {hz:.2f} Hz (Vtotal=1952, Vstart=24, UNDR=0x0, zero link retrain)', flush=True)
+            if 'adreno_refresh_hz=' not in xb.BOOT_CMDLINE:
+                xb.BOOT_CMDLINE += ' adreno_refresh_hz=120'
         default_isc = str(ROOT / 'build/isc-three-role.apfs')
         isc_path = (
             args.isc if args.isc != default_isc
@@ -470,10 +711,11 @@ def main() -> int:
         if args.hide_amx:
             os.environ['SNAP_HIDE_AMX'] = '1'
         try:
+            kc_path = str(xb.DEFAULT_KERNELCACHE) if args.t6041_12c else str(ROOT / 'downloads/extracted/j700ap/kernelcache.release.mac17p')
             if win_rec is not None and not args.nvme_attach_only:
                 rh_path = str(ROOT / ('downloads/extracted/j700ap/system-26A428.root-hash' if args.nvme_installed else 'downloads/extracted/j700ap/basesystem-26A428.root-hash'))
                 built = xb.build(
-                    str(ROOT / 'downloads/extracted/j700ap/kernelcache.release.mac17p'),
+                    kc_path,
                     auxkc=args.auxkc,
                     ramdisk=None,
                     root_hash=rh_path,
@@ -486,7 +728,7 @@ def main() -> int:
                 )
             else:
                 built = xb.build(
-                    str(ROOT / 'downloads/extracted/j700ap/kernelcache.release.mac17p'),
+                    kc_path,
                     auxkc=args.auxkc,
                     ramdisk=str(ROOT / 'downloads/extracted/j700ap/basesystem-26A428.apfs'),
                     root_hash=str(ROOT / 'downloads/extracted/j700ap/basesystem-26A428.root-hash'),
@@ -550,7 +792,14 @@ def main() -> int:
             print(f'  NVMe ANS2 window armed at {ans_base:#x} (DMA queues at {ans_base+answindow.WINDOW_DMA:#x}, protected={len(prot)} extents)', flush=True)
 
         built['watchdog'] = args.watchdog
-        built['let_panic'] = True
+        if early_words is not None:
+            built['early_stop'] = early_words
+            print(
+                f'  early stop: first successful AdrenoDisplay present + '
+                f'{args.early_stop_delay}s',
+                flush=True,
+            )
+        built['let_panic'] = not args.stop_on_panic
         if any(m.kind == devicemodel.SPMI_PMU_RTC_V1 for m in built.get('device_models', ())):
             built['device_models'] = devicemodel.seed_rtc_models(built['device_models'], int(time.time() * 1_000_000))
         if args.wdt_no_allcpu_wait:
@@ -570,7 +819,7 @@ def main() -> int:
                     patched += 1
                     print(f'  wdt-no-allcpu-wait: patched AppleARMWatchdogTimer at PA {c_pa + idx:#x} (b +0x64 -> IOWatchdog::start)', flush=True)
             assert patched == 1, f'wdt-no-allcpu-wait expected 1 site, found {patched}'
-        if args.txm_reduced_security or args.wdt_no_pmu:
+        if args.txm_reduced_security or args.wdt_no_pmu or args.dt_syscfg_empty:
             import appledt
             dt_obj = appledt.DeviceTree(bytes(built['chunks'][xb.DEVICETREE_PA]))
             old_dt_len = len(built['chunks'][xb.DEVICETREE_PA])
@@ -581,6 +830,9 @@ def main() -> int:
             if args.wdt_no_pmu and '/device-tree/arm-io/wdt' in dt_obj.nodes:
                 dt_obj.put('/device-tree/arm-io/wdt', 'no-pmu', struct.pack('<I', 1))
                 edits.append('/arm-io/wdt/no-pmu=1')
+            if args.dt_syscfg_empty:
+                dt_obj.put('/device-tree/chosen', 'syscfg-v2-data', empty_syscfg_v2_blob())
+                edits.append('/chosen/syscfg-v2-data=empty(24B)')
             new_dt_bytes = dt_obj.serialize()
             assert xb.DEVICETREE_PA + len(new_dt_bytes) <= xb.HANDOFF_PA + xb.HANDOFF_SPAN
             ba_chunk = bytearray(built['chunks'][xb.HANDOFF_PA + 0x1000])
@@ -683,18 +935,22 @@ def main() -> int:
 
         host_cpus_pa = 0
         if args.smp_cores:
-            if not (2 <= args.smp_cores <= 6):
-                raise ValueError('--smp-cores must be between 2 and 6')
-            # Verified live from SP11 GICR_TYPER (0x17080000, stride 0x40000):
-            sp11_aff = [0x00000, 0x00100, 0x00200, 0x00300, 0x10000, 0x10100]
-            sp11_gicr = [0x17080000 + i * 0x40000 for i in range(6)]
+            if not (2 <= args.smp_cores <= 12):
+                raise ValueError('--smp-cores must be between 2 and 12')
+            n_slots = 12 if (args.smp_cores > 6 or args.t6041_12c) else 6
+            # Verified live from SP11 GICR_TYPER (0x17080000, stride 0x40000): 3 clusters x 4 cores
+            sp11_aff = [
+                0x00000, 0x00100, 0x00200, 0x00300,
+                0x10000, 0x10100, 0x10200, 0x10300,
+                0x20000, 0x20100, 0x20200, 0x20300,
+            ][:n_slots]
+            sp11_gicr = [0x17080000 + i * 0x40000 for i in range(n_slots)]
             smp_mask = ((1 << args.smp_cores) - 1) & ~1
             host_cpus_pa = cfg_pa + 0x100
-            # struct secondary_config: magic, size(160), boot_affinity(filled at EL2), mask,
-            # regime[4](filled at EL2), affinity[6], redistributor[6]
+            hc_size = (8 + 2 * n_slots) * 8
             hc_bytes = struct.pack(
-                '<8Q6Q6Q',
-                0x31504d5350414e53, 160, 0, smp_mask,
+                f'<8Q{n_slots}Q{n_slots}Q',
+                0x31504d5350414e53, hc_size, 0, smp_mask,
                 0, 0, 0, 0,
                 *sp11_aff, *sp11_gicr,
             )
@@ -776,6 +1032,10 @@ def main() -> int:
 
         p.request(0x30A, out_pa, 0x10000)
         rep = p.readmem(out_pa, 0x10000)
+        if args.report_out is not None:
+            args.report_out.parent.mkdir(parents=True, exist_ok=True)
+            args.report_out.write_bytes(rep)
+            print(f'Monitor report saved: {args.report_out} ({len(rep)} B)')
         hdr = struct.unpack_from('<16Q', rep, 0)
         print(f'Report head: w0={hdr[0]:#x} w1={hdr[1]:#x} w2={hdr[2]:#x} w3={hdr[3]:#x} w4={hdr[4]:#x} w5={hdr[5]:#x} w6={hdr[6]:#x} w7={hdr[7]:#x}')
         # Decode events (LOG_OFFSET = 80, EVENT_MAX = 512, EVENT_WORDS = 6)
@@ -788,7 +1048,7 @@ def main() -> int:
             if not kind:
                 continue
             counts[kind] = counts.get(kind, 0) + 1
-            if kind in (45, 46, 47, 48, 49, 51, 58, 59, 9, 12) or (args.smp_cores and kind in (5, 7, 10)):
+            if kind in (45, 46, 47, 48, 49, 51, 52, 53, 57, 58, 59, 9, 12) or (args.smp_cores and kind in (5, 7, 10)):
                 adreno_events.append((i, kind, ev[1:]))
         print('Event summary:', {EVENTS.get(k, str(k)): v for k, v in sorted(counts.items())})
         if adreno_events:
@@ -824,6 +1084,16 @@ def main() -> int:
             print('--- Monitor console ---')
             print(con.strip())
 
+        if args.capture_panel is not None:
+            print('=== Step 4b: Capturing stopped framebuffer for visual qualification ===',
+                  flush=True)
+            capture = capture_panel(p, info, args.capture_panel)
+            print(
+                f'Framebuffer capture: {capture["path"]} '
+                f'({capture["width"]}x{capture["height"]}, {capture["bytes"]} bytes)',
+                flush=True,
+            )
+
         if ans_base is not None:
             import answindow
             p.request(0x30A, ans_base + answindow.WINDOW_NVMEH, 0x120)
@@ -834,8 +1104,58 @@ def main() -> int:
                   f'flushes={st["flushes"]} errors={st["errors"]} refused={st["refused"]} csts={st["csts"]:#x}', flush=True)
 
         print('=== Step 5: Dumping live macOS kernel msgbuf & loaded kexts ===', flush=True)
-        dump_msgbuf_and_kexts(p, ttbr1_root, Path(args.msgbuf_out))
+        dump_msgbuf_and_kexts(p, ttbr1_root, Path(args.msgbuf_out), t6041=args.t6041_12c)
     finally:
+        if bt_saved is not None:
+            try:
+                import sp11_bt_wcn7850
+                sp11_bt_wcn7850.restore_wcn7850_bt(p, bt_saved)
+                print('WCN7850 BT UART14 GPIOs & clocks restored cleanly', flush=True)
+            except Exception as e:
+                print(f'WCN7850 BT cleanup warning: {e}', flush=True)
+        if refresh_saved is not None:
+            try:
+                CTL0, INTF5 = 0x0AE16000, 0x0AE3A000
+                for addr, oldv in refresh_saved:
+                    p.write32(addr, oldv)
+                p.write32(CTL0 + 0x110, 0x20)
+                p.write32(CTL0 + 0x018, 0x80000000)
+                time.sleep(0.08)
+                ok = all(p.read32(addr) == oldv for addr, oldv in refresh_saved)
+                t0 = time.monotonic()
+                fc0 = p.read32(INTF5 + 0x0AC)
+                time.sleep(0.20)
+                fc1 = p.read32(INTF5 + 0x0AC)
+                hz = ((fc1 - fc0) & 0xFFFFFFFF) / max(time.monotonic() - t0, 1e-6)
+                print(f'Display reverted to 60 Hz: {hz:.2f} Hz exact={ok}', flush=True)
+            except Exception as e:
+                print(f'Display 60 Hz revert warning: {e}', flush=True)
+        if wifi_saved is not None:
+            try:
+                RP_ECAM, EP_ECAM, BAR0, rp_cmd_orig, ep_cmd_orig = wifi_saved
+                ep_cmd_now = p.read32(EP_ECAM + 4) & 0xFFFF
+                bhioff_pre = p.read32(BAR0 + 0x28)
+                ee_pre = p.read32(BAR0 + bhioff_pre + 0x28) if 0 < bhioff_pre < 0x1000 else 0xFFFFFFFF
+                mhistat_pre = p.read32(BAR0 + 0x48)
+                err_pre = p.read32(BAR0 + bhioff_pre + 0x30) if 0 < bhioff_pre < 0x1000 else 0xFFFFFFFF
+                d1_pre = p.read32(BAR0 + bhioff_pre + 0x34) if 0 < bhioff_pre < 0x1000 else 0xFFFFFFFF
+                d2_pre = p.read32(BAR0 + bhioff_pre + 0x38) if 0 < bhioff_pre < 0x1000 else 0xFFFFFFFF
+                d3_pre = p.read32(BAR0 + bhioff_pre + 0x3c) if 0 < bhioff_pre < 0x1000 else 0xFFFFFFFF
+                print(f'WCN7850 pre-reset state: EP_CMD={ep_cmd_now:#x} MHISTATUS={mhistat_pre:#x} BHI_EXECENV={ee_pre:#x} ERR={err_pre:#x} DBG=[{d1_pre:#x},{d2_pre:#x},{d3_pre:#x}]', flush=True)
+                # Quiesce bus mastering first, then reset WCN7850 cleanly back to PBL (EE=0).
+                p.write32(EP_ECAM + 4, (p.read32(EP_ECAM + 4) & 0xFFFF0000) | 0x2)
+                time.sleep(0.02)
+                p.write32(BAR0 + 0x3008, 1)
+                time.sleep(0.05)
+                p.write32(BAR0 + 0x38, 2)
+                time.sleep(0.15)
+                bhioff = p.read32(BAR0 + 0x28)
+                ee_post = p.read32(BAR0 + bhioff + 0x28) if 0 < bhioff < 0x1000 else 0xFFFFFFFF
+                p.write32(EP_ECAM + 4, (p.read32(EP_ECAM + 4) & 0xFFFF0000) | ep_cmd_orig)
+                p.write32(RP_ECAM + 4, (p.read32(RP_ECAM + 4) & 0xFFFF0000) | rp_cmd_orig)
+                print(f'WCN7850 quiesced & reset back to PBL (EE={ee_post:#x})', flush=True)
+            except Exception as e:
+                print(f'WCN7850 cleanup warning: {e}', flush=True)
         if sam_saved is not None:
             try:
                 voted_here, s_cfg, s_m, s_n, s_d = sam_saved

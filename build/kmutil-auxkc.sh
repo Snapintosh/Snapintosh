@@ -14,6 +14,10 @@ set -eu
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 KDK=/Library/Developer/KDKs/KDK_27.0_26A428.kdk
 BOOT=$HERE/downloads/extracted/j700ap/kernelcache.release.mac17p
+if [ "$1" = "--boot" ]; then
+    BOOT=$2
+    shift 2
+fi
 OUT=$1; shift
 OWNER=$(stat -f %u:%g "$(dirname "$OUT")")
 STAGE=$(mktemp -d /private/var/tmp/snapintosh-kexts.XXXXXX)
