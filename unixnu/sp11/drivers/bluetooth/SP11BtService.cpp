@@ -16,6 +16,8 @@
 extern "C" {
 #include "sp11_bt_uart14.h"
 #include "sp11_hw_map.h"
+int sp11_bt_tty_register(uint32_t source_clk_hz);
+void sp11_bt_tty_unregister(void);
 }
 
 #define BT_LOG "SP11BtUart14: "
@@ -98,13 +100,18 @@ bool SP11BtController::start(IOService *provider)
         return false;
 
     sp11_bt_h4_init(&fH4);
+    (void)sp11_bt_tty_register(src_clk);
     IOLog(BT_LOG "WCN7850 UART14 ready (fw=0x%08x baud=%u src=%uHz div=%u code=0x%02x)\n",
           hw.geni_fw_rev, fBaud.target_baud, fBaud.source_clk_hz, fBaud.geni_div, fBaud.qca_baud_code);
     registerService();
     return true;
 }
 
-void SP11BtController::stop(IOService *provider) { IOService::stop(provider); }
+void SP11BtController::stop(IOService *provider)
+{
+    sp11_bt_tty_unregister();
+    IOService::stop(provider);
+}
 
 void SP11BtController::free()
 {
@@ -124,6 +131,10 @@ void SP11BtController::free()
 extern "C" {
 int sp11_bt_service_attach(void)
 {
+    unsigned tty_only = 0;
+    if (PE_parse_boot_argn("sp11-bt-tty", &tty_only, sizeof(tty_only)) && tty_only == 1u)
+        (void)sp11_bt_tty_register(SP11_BT_SRC_CLK_3M2_HZ);
+
     unsigned enabled = 0;
     if (!PE_parse_boot_argn("sp11-bt", &enabled, sizeof(enabled)) || enabled != 1u)
         return 0;

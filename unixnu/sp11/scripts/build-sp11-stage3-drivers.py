@@ -111,14 +111,17 @@ def main() -> None:
     ])
     build_archive(record, inc_hw, "gpu", "SP11Adreno", [
         ("sp11_adreno_core.c", True),
+        ("sp11_adreno_gmu.c", True),
         ("SP11AdrenoService.cpp", False),
     ])
     build_archive(record, inc_hw, "bluetooth", "SP11BtUart", [
         ("sp11_bt_uart14.c", True),
+        ("sp11_bt_tty.c", True),
         ("SP11BtService.cpp", False),
     ])
     build_archive(record, inc_hw, "wifi", "SP11Wifi", [
         ("sp11_wcn7850_core.c", True),
+        ("sp11_wcn7850_mhi.c", True),
         ("SP11WifiService.cpp", False),
     ])
 

@@ -25,10 +25,13 @@
 #include <string.h>
 
 #include "sp11_adreno_core.h"
+#include "sp11_adreno_gmu.h"
 #include "sp11_bt_uart14.h"
 #include "sp11_display_core.h"
 #include "sp11_hw_map.h"
+#include "sp11_nvme_transport.h"
 #include "sp11_wcn7850_core.h"
+#include "sp11_wcn7850_mhi.h"
 
 /* =========================================================================
  * 1. Mock DPU 9.2 + DP3_AUX (Boot 31 baseline + 60<->120 Hz + DPCD PWM)
@@ -368,11 +371,117 @@ static void test_wcn7850_bt_and_wifi(void)
     assert(sp11_qmi_tlv_next(tlv_buf, w1 + w2 - 1u, &cur, &out) == SP11_WIFI_ERR_TLV);
 }
 
+/* =========================================================================
+ * 4. Stage 3B: X1-85 GMU/HFI/Ring + Thermal DVFS, WCN7850 MHI, APFS NXSB
+ * ========================================================================= */
+
+struct mock_mhi_bar {
+    uint32_t soc_reset_hits;
+    uint32_t mhi_ctrl;
+    uint32_t bhi_off;
+    uint32_t exec_env;
+    uint32_t polls;
+};
+
+static uint32_t m_mhi_rd(void *ctx, uint32_t off)
+{
+    struct mock_mhi_bar *b = (struct mock_mhi_bar *)ctx;
+    if (off == SP11_WIFI_MHI_CTRL) {
+        if (++b->polls >= 2u) b->mhi_ctrl &= ~SP11_WIFI_MHI_CTRL_RESET;
+        return b->mhi_ctrl;
+    }
+    if (off == SP11_WIFI_MHI_BHIOFF) return b->bhi_off;
+    if (off == b->bhi_off + SP11_WIFI_BHI_EXECENV_OFF) return b->exec_env;
+    return 0u;
+}
+static void m_mhi_wr(void *ctx, uint32_t off, uint32_t val)
+{
+    struct mock_mhi_bar *b = (struct mock_mhi_bar *)ctx;
+    if (off == SP11_WIFI_SOC_GLOBAL_RESET && val == 1u) {
+        b->soc_reset_hits++;
+        b->exec_env = SP11_WIFI_EE_PBL;
+    } else if (off == SP11_WIFI_MHI_CTRL) {
+        b->mhi_ctrl = val;
+        b->polls = 0u;
+    }
+}
+
+static void test_stage3b_gmu_mhi_and_apfs(void)
+{
+    /* 1. Adreno X1-85 SQE/GMU firmware validation */
+    static uint8_t fw[8192];
+    memset(fw, 0, sizeof(fw));
+    assert(sp11_a7xx_validate_sqe_fw(fw, sizeof(fw)) == SP11_GPU_ERR_ARG); /* all-zero rejected */
+    fw[0] = 0x11u; fw[1] = 0x22u;
+    assert(sp11_a7xx_validate_sqe_fw(fw, sizeof(fw)) == SP11_GPU_OK);
+    assert(sp11_a7xx_validate_sqe_fw(fw, sizeof(fw) - 1u) == SP11_GPU_ERR_ARG); /* unaligned */
+
+    memset(fw, 0, sizeof(fw));
+    fw[0] = 0x7Fu; fw[1] = 'E'; fw[2] = 'L'; fw[3] = 'F'; fw[4] = 1u; fw[5] = 1u; fw[18] = 40u;
+    assert(sp11_a7xx_validate_gmu_elf(fw, sizeof(fw)) == SP11_GPU_OK);
+    fw[18] = 183u; /* EM_AARCH64 instead of EM_ARM Cortex-M3 */
+    assert(sp11_a7xx_validate_gmu_elf(fw, sizeof(fw)) == SP11_GPU_ERR_ARG);
+
+    /* 2. HFI perf table + GX vote + thermal-clamped DVFS */
+    uint32_t hfi[16];
+    size_t hd = 0u;
+    assert(sp11_hfi_build_perf_table(hfi, 16u, 7u, &hd) == SP11_GPU_OK && hd == 13u);
+    assert((hfi[0] & 0xFFu) == SP11_HFI_H2F_MSG_PERF_TABLE && hfi[12] == 687000u);
+    assert(sp11_hfi_build_gx_vote(hfi, 16u, 8u, 4u, 2u, &hd) == SP11_GPU_OK && hfi[1] == 687000u);
+    assert(sp11_hfi_build_gx_vote(hfi, 16u, 9u, 5u, 2u, &hd) == SP11_GPU_ERR_ARG); /* above OPP 4 */
+
+    uint32_t opp = 99u;
+    assert(sp11_a7xx_dvfs_choose_opp(90u, 49000, &opp) == SP11_GPU_OK && opp == 4u);
+    assert(sp11_a7xx_dvfs_choose_opp(95u, 75000, &opp) == SP11_GPU_OK && opp == 0u); /* clamped at 75 C */
+    assert(sp11_a7xx_dvfs_choose_opp(10u, 80000, &opp) == SP11_GPU_ERR_THERMAL);    /* hard stop at 80 C */
+
+    /* 3. Circular PM4 ringbuf IB emission + bad IB rejection */
+    static uint32_t ring_mem[256];
+    struct sp11_a7xx_ring_buf rb;
+    struct sp11_gpu_va_window win = {UINT64_C(0x100000000), UINT64_C(0x40000000)};
+    assert(sp11_a7xx_ringbuf_init(&rb, ring_mem, 256u, UINT64_C(0x100001000)) == SP11_GPU_OK);
+    uint32_t ib[2] = {sp11_pm4_pkt7_hdr(SP11_PM4_CP_NOP, 1u), 0x12345678u};
+    uint32_t fence = 0u, wptr = 0u;
+    assert(sp11_a7xx_ringbuf_emit_ib(&rb, ib, 2u, UINT64_C(0x100010000), &win, &fence, &wptr) == SP11_GPU_OK);
+    assert(fence == 1u && wptr == 9u && ring_mem[8] == 1u);
+    uint32_t bad_ib[2] = {sp11_pm4_pkt7_hdr(0x5Fu, 1u), 0u};
+    assert(sp11_a7xx_ringbuf_emit_ib(&rb, bad_ib, 2u, UINT64_C(0x100010000), &win, &fence, &wptr) == SP11_GPU_ERR_PM4_OPCODE);
+    assert(rb.wptr == 9u); /* failed validation must not advance WPTR! */
+
+    /* 4. WCN7850 MHI reset to PBL + arena + BHIE 512 KiB scatter-gather */
+    struct mock_mhi_bar mb = {0u, 0u, 0x0100u, SP11_WIFI_EE_AMSS, 0u};
+    struct sp11_mhi_bar_ops mops = {&mb, m_mhi_rd, m_mhi_wr, NULL};
+    assert(sp11_wcn7850_reset_to_pbl(&mops) == SP11_WIFI_OK && mb.soc_reset_hits == 1u);
+
+    struct sp11_mhi_arena_map amap;
+    assert(sp11_mhi_init_arena(UINT64_C(0x910000000), SP11_MHI_ARENA_SIZE, &amap) == SP11_WIFI_OK);
+    assert(amap.txdata_pa == UINT64_C(0x910090000));
+    assert(sp11_mhi_init_arena(UINT64_C(0x910000100), SP11_MHI_ARENA_SIZE, &amap) == SP11_WIFI_ERR_ARG);
+
+    struct sp11_bhie_vec vecs[8];
+    size_t vcnt = 0u;
+    /* 1.25 MiB firmware -> 3 BHIE segments (512K + 512K + 256K) */
+    assert(sp11_bhie_build_vec(UINT64_C(0x920000000), 1310720u, vecs, 8u, &vcnt) == SP11_WIFI_OK);
+    assert(vcnt == 3u && vecs[0].len == 524288u && vecs[1].len == 524288u && vecs[2].len == 262144u);
+
+    /* 5. APFS NXSB superblock parser */
+    static uint8_t nx[4096];
+    memset(nx, 0, sizeof(nx));
+    nx[32] = 'N'; nx[33] = 'X'; nx[34] = 'S'; nx[35] = 'B';
+    nx[36] = 0x00u; nx[37] = 0x10u; /* 4096 B */
+    nx[40] = 0x00u; nx[41] = 0x40u; /* 16384 blocks */
+    struct sp11_apfs_nx_info info;
+    assert(sp11_apfs_parse_nxsb(nx, &info) && info.block_size == 4096u && info.block_count == 16384u);
+    nx[32] = 'X';
+    assert(!sp11_apfs_parse_nxsb(nx, &info));
+}
+
 int main(void)
 {
     test_display_120hz_and_backlight();
     test_adreno_x185_and_thermal();
     test_wcn7850_bt_and_wifi();
-    printf("PASS: SP11 Stage 3 Display 120Hz/AUX, Adreno X1-85/TSENS, WCN7850 BT UART14, and Wi-Fi 7 verified\n");
+    test_stage3b_gmu_mhi_and_apfs();
+    printf("PASS: SP11 Stage 3A+3B Display, Adreno X1-85/GMU/DVFS, WCN7850 BT/MHI, and APFS NXSB verified\n");
     return 0;
 }

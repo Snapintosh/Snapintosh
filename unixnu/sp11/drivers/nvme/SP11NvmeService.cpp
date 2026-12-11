@@ -19,6 +19,7 @@
 extern "C" {
 #include "sp11_hw_map.h"
 #include "sp11_nvme_core.h"
+#include "sp11_nvme_transport.h"
 }
 
 #define NVME_LOG "SP11Nvme: "
@@ -245,6 +246,16 @@ bool SP11NvmeController::start(IOService *provider)
                   static_cast<unsigned long long>(fCtrl.write_first_lba),
                   static_cast<unsigned long long>(fCtrl.write_last_lba),
                   fCtrl.allow_write ? "FENCED-RW" : "READ-ONLY");
+            /* Probe APFS NXSB superblock (first 4 KiB of Entry #5) using DMA scratch page. */
+            uint32_t lbas_per_4k = 4096u / fCtrl.lba_bytes;
+            uint8_t *nx_sec = static_cast<uint8_t *>(fDmaDesc->getBytesNoCopy()) + SP11_NVME_OFF_IDENT;
+            if (lbas_per_4k >= 1u && sp11_nvme_read(&fCtrl, fCtrl.write_first_lba, lbas_per_4k, nx_sec) == SP11_NVME_OK) {
+                struct sp11_apfs_nx_info nx = {};
+                if (sp11_apfs_parse_nxsb(nx_sec, &nx)) {
+                    IOLog(NVME_LOG "APFS NXSB container verified (block_size=%u blocks=%llu)\n",
+                          nx.block_size, static_cast<unsigned long long>(nx.block_count));
+                }
+            }
         } else {
             IOLog(NVME_LOG "GPT Entry #%u fence not armed (rc=%d); staying READ-ONLY\n",
                   target_gpt, frc);
@@ -346,6 +357,38 @@ int sp11_nvme_block_write(uint64_t lba, uint32_t count, const void *src)
 int sp11_nvme_block_flush(void)
 {
     return gSp11Nvme ? gSp11Nvme->flush() : SP11_NVME_ERR_DEAD;
+}
+
+int sp11_nvme_read_4k(uint64_t blk4k, uint32_t count_4k, void *dst)
+{
+    if (!gSp11Nvme || !gSp11Nvme->isReady() || gSp11Nvme->lbaBytes() == 0u)
+        return SP11_NVME_ERR_DEAD;
+    uint32_t scale = 4096u / gSp11Nvme->lbaBytes();
+    if (scale == 0u)
+        return SP11_NVME_ERR_RANGE;
+    return gSp11Nvme->readBlocks(blk4k * scale, count_4k * scale, dst);
+}
+
+int sp11_nvme_write_4k(uint64_t blk4k, uint32_t count_4k, const void *src)
+{
+    if (!gSp11Nvme || !gSp11Nvme->isReady() || gSp11Nvme->lbaBytes() == 0u)
+        return SP11_NVME_ERR_DEAD;
+    uint32_t scale = 4096u / gSp11Nvme->lbaBytes();
+    if (scale == 0u)
+        return SP11_NVME_ERR_RANGE;
+    return gSp11Nvme->writeBlocks(blk4k * scale, count_4k * scale, src);
+}
+
+int sp11_nvme_apfs_range_4k(uint64_t *first_4k, uint64_t *last_4k)
+{
+    if (!first_4k || !last_4k || !gSp11Nvme || !gSp11Nvme->isReady() || gSp11Nvme->lbaBytes() == 0u)
+        return SP11_NVME_ERR_DEAD;
+    uint32_t scale = 4096u / gSp11Nvme->lbaBytes();
+    if (scale == 0u || gSp11Nvme->apfsLastLba() <= gSp11Nvme->apfsFirstLba())
+        return SP11_NVME_ERR_FENCE;
+    *first_4k = gSp11Nvme->apfsFirstLba() / scale;
+    *last_4k = gSp11Nvme->apfsLastLba() / scale;
+    return SP11_NVME_OK;
 }
 
 }  // extern "C"

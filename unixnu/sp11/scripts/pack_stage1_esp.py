@@ -43,7 +43,8 @@ def verify_macho_header(kernel_path: Path) -> str:
 
 
 def build_unixnu_toml(title: str, kernel_args: str, single_core_args: str,
-                      stage2_ro_args: str, timeout: int = 3) -> str:
+                      stage2_ro_args: str, include_parallel_menu: bool = False,
+                      timeout: int = 3) -> str:
     lines = [
         "version = 1",
         "[boot]",
@@ -73,17 +74,32 @@ def build_unixnu_toml(title: str, kernel_args: str, single_core_args: str,
         f"args = {json.dumps(stage2_ro_args)}",
         "[[entry]]",
         'id = "sp11-stage3-probe"',
-        f"title = {json.dumps(title + ' (Stage 3: +120Hz/GPU/WiFi/BT probe)')}",
+        f"title = {json.dumps(title + ' (Stage 3: +120Hz/GPU/WiFi/BT /dev/cu.BLTH)')}",
         'type = "xnu"',
         'path = "Payloads/kernel.macho"',
-        f"args = {json.dumps(stage2_ro_args + ' sp11-display=1 sp11-gpu=1 sp11-wifi=1 sp11-bt=1')}",
+        f"args = {json.dumps(stage2_ro_args + ' sp11-display=1 sp11-gpu=1 sp11-wifi=1 sp11-bt=1 bt-transport-override=1')}",
+    ]
+    if include_parallel_menu:
+        lines.extend([
+            "[[entry]]",
+            'id = "q1n1-el2"',
+            'title = "Q1N1 / Snapintosh EL2 (Stock macOS 27)"',
+            'type = "efi"',
+            'path = "\\\\EFI\\\\Q1N1\\\\slbounce.efi"',
+            "[[entry]]",
+            'id = "windows-11"',
+            'title = "Windows 11"',
+            'type = "efi"',
+            'path = "\\\\EFI\\\\Microsoft\\\\Boot\\\\bootmgfw.efi"',
+        ])
+    lines.extend([
         "[[entry]]",
         'id = "reset"',
         'title = "Restart"',
         'type = "action"',
         'action = "reset"',
         "",
-    ]
+    ])
     return "\n".join(lines)
 
 
@@ -98,6 +114,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--unique-chip-id", default="0x5350313158314530")
     parser.add_argument("--seal", action="store_true", help="Seal source-crypto kernel with boot-args")
+    parser.add_argument("--include-parallel-menu", action="store_true",
+                        help="Include parallel Q1N1 EL2 and Windows 11 UEFI boot entries")
     args = parser.parse_args(argv)
 
     unixnu_root = args.unixnu_root.resolve()
@@ -189,6 +207,7 @@ def main(argv: list[str] | None = None) -> int:
         kernel_args=smp_args,
         single_core_args=one_core_args,
         stage2_ro_args=stage2_ro_args,
+        include_parallel_menu=args.include_parallel_menu,
     )
     (esp_dir / "EFI" / "UniXNU" / "unixnu.toml").write_text(unixnu_toml, encoding="utf-8")
 
