@@ -244,19 +244,44 @@ bool SP11SamBus::popEvent(struct sp11_sam_event *out)
     return true;
 }
 
+struct sp11_sam_hid_sink {
+    void *ctx;
+    void (*on_key)(void *ctx, uint32_t page, uint32_t usage, uint32_t down);
+    void (*on_ptr)(void *ctx, int32_t dx, int32_t dy, uint32_t buttons);
+    void (*on_scroll)(void *ctx, int32_t axis1_fixed, int32_t axis2_fixed);
+};
+
+static struct sp11_sam_hid_sink gSamHidSink = {};
+static volatile uint32_t gSamHidSinkReady = 0u;
+
+extern "C" void sp11_sam_register_hid_sink(const struct sp11_sam_hid_sink *sink)
+{
+    __atomic_store_n(&gSamHidSinkReady, 0u, __ATOMIC_RELEASE);
+    if (sink) {
+        gSamHidSink = *sink;
+        __atomic_store_n(&gSamHidSinkReady, 1u, __ATOMIC_RELEASE);
+    }
+}
+
 void SP11SamBus::onKeyEmit(void *ctx, uint32_t page, uint32_t usage, uint32_t down)
 {
     static_cast<SP11SamBus *>(ctx)->pushEvent(SP11_SAM_EV_KEY, (int32_t)page, (int32_t)usage, down);
+    if (__atomic_load_n(&gSamHidSinkReady, __ATOMIC_ACQUIRE) && gSamHidSink.on_key)
+        gSamHidSink.on_key(gSamHidSink.ctx, page, usage, down);
 }
 
 void SP11SamBus::onPtrEmit(void *ctx, int32_t dx, int32_t dy, uint32_t buttons)
 {
     static_cast<SP11SamBus *>(ctx)->pushEvent(SP11_SAM_EV_PTR, dx, dy, buttons);
+    if (__atomic_load_n(&gSamHidSinkReady, __ATOMIC_ACQUIRE) && gSamHidSink.on_ptr)
+        gSamHidSink.on_ptr(gSamHidSink.ctx, dx, dy, buttons);
 }
 
 void SP11SamBus::onScrollEmit(void *ctx, int32_t axis1_fixed, int32_t axis2_fixed)
 {
     static_cast<SP11SamBus *>(ctx)->pushEvent(SP11_SAM_EV_SCROLL, axis1_fixed, axis2_fixed, 0u);
+    if (__atomic_load_n(&gSamHidSinkReady, __ATOMIC_ACQUIRE) && gSamHidSink.on_scroll)
+        gSamHidSink.on_scroll(gSamHidSink.ctx, axis1_fixed, axis2_fixed);
 }
 
 bool SP11SamBus::initUart()
