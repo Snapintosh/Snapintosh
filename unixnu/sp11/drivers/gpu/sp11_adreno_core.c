@@ -139,7 +139,8 @@ int sp11_tsens_sample_max_mc(const struct sp11_tsens_ro_ops *ops, int32_t stop_m
 
     for (uint32_t inst = 0u; inst < SP11_TSENS_INSTANCES; inst++) {
         uint32_t ctrl = ops->srot_rd32(ops->ctx, inst, SP11_TSENS_SROT_CTRL);
-        if (!(ctrl & SP11_TSENS_CTRL_ENABLE) || !(ctrl & SP11_TSENS_CTRL_TEMP_FMT))
+        /* Hamoa X1E80100 TSENS0..3 SROT_CTRL has ENABLE=1 and bit 1 = 0 (deci-C two's-complement). */
+        if (!(ctrl & SP11_TSENS_CTRL_ENABLE))
             return SP11_GPU_ERR_THERMAL;
         uint32_t mask = (ctrl >> 3) & 0xFFFFu;
         for (uint32_t sid = 0u; sid < 16u; sid++) {
