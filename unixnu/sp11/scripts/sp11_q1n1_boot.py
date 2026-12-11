@@ -45,6 +45,77 @@ def align_up(v: int, a: int) -> int:
     return (v + a - 1) & ~(a - 1)
 
 
+def _adt_parse_node(buf: bytes, off: int):
+    nprops, nchildren = struct.unpack_from("<II", buf, off)
+    off += 8
+    props = []
+    for _ in range(nprops):
+        name = buf[off:off + 32].split(b"\x00", 1)[0].decode("ascii", "replace")
+        off += 32
+        sz_flags = struct.unpack_from("<I", buf, off)[0]
+        off += 4
+        sz = sz_flags & 0x7FFFFFFF
+        val = buf[off:off + sz]
+        off += (sz + 3) & ~3
+        props.append((name, sz_flags & 0x80000000, val))
+    children = []
+    for _ in range(nchildren):
+        child, off = _adt_parse_node(buf, off)
+        children.append(child)
+    return {"props": props, "children": children}, off
+
+
+def _adt_emit_node(node: dict) -> bytes:
+    out = bytearray()
+    props = node["props"]
+    children = node["children"]
+    out.extend(struct.pack("<II", len(props), len(children)))
+    for name, flags, val in props:
+        nb = name.encode("ascii")[:31]
+        out.extend(nb + b"\x00" * (32 - len(nb)))
+        out.extend(struct.pack("<I", flags | len(val)))
+        out.extend(val)
+        pad = (-len(val)) & 3
+        if pad:
+            out.extend(b"\x00" * pad)
+    for child in children:
+        out.extend(_adt_emit_node(child))
+    return bytes(out)
+
+
+def _adt_node_name(node: dict) -> str:
+    for name, _fl, val in node["props"]:
+        if name == "name":
+            return val.split(b"\x00", 1)[0].decode("ascii", "replace")
+    return ""
+
+
+def _adt_set_prop(node: dict, key: str, val: bytes) -> None:
+    for i, (name, fl, _old) in enumerate(node["props"]):
+        if name == key:
+            node["props"][i] = (key, fl, val)
+            return
+    node["props"].append((key, 0, val))
+
+
+def patch_adt(adt_bytes: bytes, chosen_props: dict[str, bytes], memmap_props: dict[str, bytes]) -> bytes:
+    """Inject /chosen and /chosen/memory-map properties into a serialized Apple Device Tree."""
+    root, _end = _adt_parse_node(adt_bytes, 0)
+    chosen = next((c for c in root["children"] if _adt_node_name(c) == "chosen"), None)
+    if chosen is None:
+        raise RuntimeError("ADT missing /chosen node")
+    for k, v in chosen_props.items():
+        _adt_set_prop(chosen, k, v)
+    if memmap_props:
+        mm = next((c for c in chosen["children"] if _adt_node_name(c) == "memory-map"), None)
+        if mm is None:
+            mm = {"props": [("name", 0, b"memory-map\x00")], "children": []}
+            chosen["children"].append(mm)
+        for k, v in memmap_props.items():
+            _adt_set_prop(mm, k, v)
+    return _adt_emit_node(root)
+
+
 def build_trampoline_bin() -> bytes:
     """Assemble sp11_unixnu_el2.S into a flat position-independent AArch64 binary."""
     with tempfile.TemporaryDirectory(prefix="sp11-ux-tramp-") as td:
@@ -235,6 +306,9 @@ def main() -> int:
     ap.add_argument("--skip-upload", action="store_true", help="Reuse kernel already uploaded at 0x880004000")
     ap.add_argument("--capture-fb", type=Path, help="Save downsampled OLED PNG after return")
     ap.add_argument("--msgbuf-out", type=Path, help="Save decoded XNU msgbuf text")
+    ap.add_argument("--root-policies", type=Path, help="Optional signed VROOTB01 root-policies.bin for /chosen/memory-map/RootPolicies")
+    ap.add_argument("--data-ramdisk", type=Path, help="Optional packed APFS Data seed (.dbr) for /chosen/memory-map/PackedRAMDisk")
+    ap.add_argument("--trust-cache", type=Path, help="Optional trust cache bundle for /chosen/memory-map/TrustCache")
     ap.add_argument("--q1n1-tools", type=Path, default=Path(os.environ.get("Q1N1_TOOLS", "")), help="Directory containing q1n1proxy.py (or set Q1N1_TOOLS)")
     ap.add_argument("--usb-lock", type=Path, default=Path(os.environ.get("Q1N1_USB_LOCK", "")), help="Optional exclusive flock path (or set Q1N1_USB_LOCK)")
     ap.add_argument("--build-only", action="store_true", help="Only compile & verify trampoline offline")
@@ -259,7 +333,33 @@ def main() -> int:
     window_size = args.window_gib << 30
     args_pa = align_up(phys_base + (end_va - base_va), 16384)
     tree_pa = args_pa + 4096
-    used = align_up((tree_pa + len(adt_bytes)) - phys_base, 16384)
+
+    # Place DarwinBoot memory-map sidecars right after the ADT inside [phys_base, topOfKernelData)
+    # so both phystokv() (TrustCache) and IOMemoryDescriptor (RootPolicies, PackedRAMDisk) work.
+    sidecars: list[tuple[str, bytes]] = []
+    if args.root_policies:
+        sidecars.append(("RootPolicies", args.root_policies.read_bytes()))
+    if args.data_ramdisk:
+        sidecars.append(("PackedRAMDisk", args.data_ramdisk.read_bytes()))
+    if args.trust_cache:
+        sidecars.append(("TrustCache", args.trust_cache.read_bytes()))
+
+    # Reserve exact ADT size with placeholder 16-byte entries first so sidecar PAs are exact
+    placeholder_mm = {key: bytes(16) for key, _ in sidecars}
+    adt_probe = patch_adt(adt_bytes, {"kernel-ctrr-to-be-enabled": struct.pack("<I", 0)}, placeholder_mm)
+    sidecar_cur = align_up(tree_pa + len(adt_probe), 16384)
+    sidecar_plan: list[tuple[str, int, bytes]] = []
+    memmap_props: dict[str, bytes] = {}
+    for key, blob in sidecars:
+        pa = align_up(sidecar_cur, 16384)
+        sidecar_plan.append((key, pa, blob))
+        memmap_props[key] = struct.pack("<QQ", pa, len(blob))
+        sidecar_cur = pa + len(blob)
+
+    adt_bytes = patch_adt(adt_bytes, {"kernel-ctrr-to-be-enabled": struct.pack("<I", 0)}, memmap_props)
+    assert len(adt_bytes) == len(adt_probe), "ADT size changed after patching sidecar addresses"
+
+    used = align_up(sidecar_cur - phys_base, 16384)
     entry_pa = phys_base + (entry_va - base_va)
     cfg_pa = 0xA29000000  # disjoint scratch inside EfiConventionalMemory
 
@@ -296,7 +396,6 @@ def main() -> int:
             t0 = time.monotonic()
             total_sent = 0
             step = 1 << 20
-            # Zero kernel head region first using fast Q1N1 P_MEMSET8? Or zero gaps only; zeroing 160 MiB in RAM via memset8 is instant!
             p.memset8(phys_base, 0, used)
             for vmaddr, vmsize, fileoff, filesize in segs:
                 if filesize == 0:
@@ -312,6 +411,15 @@ def main() -> int:
                     off += n
             dt = max(time.monotonic() - t0, 1e-3)
             print(f"Uploaded {total_sent >> 20} MiB non-zero kernel segments to {phys_base:#x} in {dt:.1f}s ({(total_sent / (1<<20))/dt:.1f} MiB/s)", flush=True)
+
+        # 2b. Upload DarwinBoot memory-map sidecars right after ADT inside [phys_base, topOfKernelData)
+        for key, pa, blob in sidecar_plan:
+            t_sc = time.monotonic()
+            step = 1 << 20
+            for off in range(0, len(blob), step):
+                p.writemem(pa + off, blob[off:off + step])
+            p.request(0x308, pa, len(blob))
+            print(f"Uploaded sidecar {key}: {len(blob)} B to {pa:#x} in {time.monotonic() - t_sc:.1f}s", flush=True)
 
         # 3. Build DARWIN_BOOT_ARGS (0x480 bytes) + upload ADT
         ba = bytearray(0x480)
