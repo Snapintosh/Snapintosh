@@ -44,6 +44,24 @@ __attribute__((weak)) volatile int32_t native_owner_root_mount_device = -1; /* N
 }
 """
 
+PMGR_HOOK_CPP = """/* SPDX-License-Identifier: MIT */
+extern "C" {
+
+/* Stage 2 opt-in attach entrypoints (dormant unless sp11-nvme=1 / sp11-sam-hid=1 boot-args). */
+extern int sp11_nvme_service_attach(void) __attribute__((weak));
+extern int sp11_sam_service_attach(void) __attribute__((weak));
+
+void sheng_pmgr_run(void)
+{
+    if (sp11_nvme_service_attach)
+        (void)sp11_nvme_service_attach();
+    if (sp11_sam_service_attach)
+        (void)sp11_sam_service_attach();
+}
+
+}
+"""
+
 
 def build_compile_cmd(record: dict, src: Path, obj: Path) -> list[str]:
     args = record["arguments"]
@@ -98,6 +116,29 @@ def main() -> None:
     subprocess.run(["xcrun", "ar", "rcs", str(archive), str(obj)], check=True)
     subprocess.run(["xcrun", "nm", "-g", str(archive)], check=True)
     print(f"SP11Stage1Stubs: built {archive} ({TRIPLE})")
+
+    # Build libShengPlatformPower.a at the path expected by XNU_SHENG_PMGR for Stage 2 opt-in attach.
+    pmgr_dir = TREE_ROOT / "build/sheng-platform-power"
+    pmgr_dir.mkdir(parents=True, exist_ok=True)
+    pmgr_src = pmgr_dir / "sp11_pmgr_hook.cpp"
+    pmgr_obj = pmgr_dir / "sp11_pmgr_hook.o"
+    pmgr_src.write_text(PMGR_HOOK_CPP, encoding="utf-8")
+    pmgr_cmd = build_compile_cmd(record, pmgr_src, pmgr_obj)
+    p2 = subprocess.run(
+        pmgr_cmd,
+        cwd=record["directory"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=False,
+    )
+    if p2.returncode != 0:
+        raise SystemExit(p2.stdout[-3500:])
+    check_object(pmgr_obj.read_bytes(), "SP11PmgrHook")
+    pmgr_a = pmgr_dir / "libShengPlatformPower.a"
+    pmgr_a.unlink(missing_ok=True)
+    subprocess.run(["xcrun", "ar", "rcs", str(pmgr_a), str(pmgr_obj)], check=True)
+    print(f"SP11PmgrHook: built {pmgr_a} ({TRIPLE})")
 
 
 if __name__ == "__main__":

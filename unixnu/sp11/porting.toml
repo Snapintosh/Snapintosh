@@ -97,7 +97,14 @@ evidence = []
 id = "storage"
 status = "planned"
 components = []
-paths = ["dts/sp11_denali.dts", "include/sp11_hw_map.h"]
+paths = [
+  "dts/sp11_denali.dts",
+  "include/sp11_hw_map.h",
+  "drivers/nvme/sp11_nvme_core.h",
+  "drivers/nvme/sp11_nvme_core.c",
+  "drivers/nvme/SP11NvmeService.cpp",
+  "scripts/build-sp11-stage2-drivers.py",
+]
 inputs = ["Stage 1: external USB-C mass storage or ramdisk", "Stage 2: Samsung NVMe on PCIe6a (144d:a80b, GPT Entry #5)"]
 configuration = ["Stage 1: RamBlock / external USB BOT only (zero internal NVMe writes)", "Stage 2: PCIe6a ECAM 0x70000000 seg 6, RP 17cb:0111, EP 144d:a80b, SMMUv3 0x15400000 StreamID base 0x60000"]
 procedure = ["Stage 1 boots read-only from external media; Stage 2 validates read-only NVMe identify + GPT partition fence before any RW APFS mount."]
@@ -133,7 +140,16 @@ evidence = []
 id = "input"
 status = "planned"
 components = []
-paths = ["unixnu/sp11/dts/sp11_denali.dts", "unixnu/sp11/include/sp11_hw_map.h"]
+paths = [
+  "dts/sp11_denali.dts",
+  "include/sp11_hw_map.h",
+  "drivers/sam-hid/sam-frame.h",
+  "drivers/sam-hid/sam-frame.c",
+  "drivers/sam-hid/sam-hid-parse.h",
+  "drivers/sam-hid/sam-hid-parse.c",
+  "drivers/sam-hid/SP11SamBus.cpp",
+  "scripts/build-sp11-stage2-drivers.py",
+]
 inputs = ["Existing MIT SnapSAMHID + compat/sam-frame.{c,h} from Snapintosh x-elite branch"]
 configuration = ["GENI UART2 at 0x00B88000 (QUP0 SE2, SPI 584, 64 MHz / 4 Mbaud, GPIOs 8..11 + wake 91)", "Static kernel archive matching /arm-io/sam-uart-hid"]
 procedure = ["Port SnapSAMHID from external AuxKC kext to static UniXNU kernel archive in Stage 2."]

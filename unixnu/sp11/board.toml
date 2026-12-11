@@ -50,6 +50,7 @@ archives = [
   "component:ArmCpu",
   "build-libpthread-kernel.py",
   "build-sp11-stage1-stubs.py",
+  "build-sp11-stage2-drivers.py",
 ]
 
 [device_tree]

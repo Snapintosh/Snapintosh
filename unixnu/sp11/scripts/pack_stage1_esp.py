@@ -42,7 +42,8 @@ def verify_macho_header(kernel_path: Path) -> str:
     raise SystemExit(f"Unexpected Mach-O filetype {file_type} in {kernel_path}")
 
 
-def build_unixnu_toml(title: str, kernel_args: str, single_core_args: str, timeout: int = 3) -> str:
+def build_unixnu_toml(title: str, kernel_args: str, single_core_args: str,
+                      stage2_ro_args: str, timeout: int = 3) -> str:
     lines = [
         "version = 1",
         "[boot]",
@@ -64,6 +65,12 @@ def build_unixnu_toml(title: str, kernel_args: str, single_core_args: str, timeo
         'type = "xnu"',
         'path = "Payloads/kernel.macho"',
         f"args = {json.dumps(kernel_args)}",
+        "[[entry]]",
+        'id = "sp11-stage2-ro"',
+        f"title = {json.dumps(title + ' (Stage 2: NVMe RO + SAM HID)')}",
+        'type = "xnu"',
+        'path = "Payloads/kernel.macho"',
+        f"args = {json.dumps(stage2_ro_args)}",
         "[[entry]]",
         'id = "reset"',
         'title = "Restart"',
@@ -154,6 +161,8 @@ def main(argv: list[str] | None = None) -> int:
     smp_args = " ".join(raw_args)
     # Gate G1.1 single-core entry forces smp=0 while keeping all other Stage 1 flags identical.
     one_core_args = " ".join(("smp=0" if tok == "smp=1" else tok) for tok in raw_args)
+    # Stage 2 opt-in entry enables read-only PCIe6a NVMe GPT verify + SAM UART2 HID/battery.
+    stage2_ro_args = f"{smp_args} sp11-nvme=1 sp11-sam-hid=1"
 
     if args.seal:
         seal_script = unixnu_root / "scripts" / "seal-source-crypto-kernel.py"
@@ -169,7 +178,12 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     title = payload_cfg.get("title", "UniXNU macOS 27 (Surface Pro 11 - Stage 1)")
-    unixnu_toml = build_unixnu_toml(title=title, kernel_args=smp_args, single_core_args=one_core_args)
+    unixnu_toml = build_unixnu_toml(
+        title=title,
+        kernel_args=smp_args,
+        single_core_args=one_core_args,
+        stage2_ro_args=stage2_ro_args,
+    )
     (esp_dir / "EFI" / "UniXNU" / "unixnu.toml").write_text(unixnu_toml, encoding="utf-8")
 
     # 4. Write deterministic SHA-256 manifest of all staged files.
