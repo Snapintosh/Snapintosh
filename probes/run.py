@@ -129,6 +129,7 @@ MULTI = {'pauth-address': ['probes/pauth-address.S','compat/pauth-native.S'],
 # Units linked only when their opt-in define is in FLAGS, after MULTI's, so a build without the define links exactly
 # the objects it always did and its ELF stays byte-identical.
 OPTIONAL = {'xnuboot': (('-DSNAP_ADRENO_COHERENT=1', 'compat/adreno-coherent.c'),
+                        ('-DSNAP_NATIVE_PAUTH_BATCH=1', 'compat/pauth-native-batch.S'),
                         ('-DSNAP_EDP_BACKLIGHT=1', 'compat/edp-backlight.c'),
                         ('-DSNAP_PLATFORM_SP11=1', 'compat/board-info.c'),
                         ('-DSNAP_PLATFORM_SP11=1', 'compat/nv2-gate.c'),

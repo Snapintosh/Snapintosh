@@ -2,11 +2,11 @@
 #pragma once
 #include "sptm.h"
 #include "sprr.h"
+#include "cpu.h"
 #include "../shadow/shadow.h"
-#define SPTM_ROOT_CPUS 6u
+#define SPTM_ROOT_CPUS GUEST_CPU_COUNT
 #if SNAP_PLATFORM_SP11
 /* GUEST_CPU_COUNT is overridable on SP11 only (compat/cpu.h); the per-CPU arrays below index by vCPU slot. */
-#include "cpu.h"
 _Static_assert(SPTM_ROOT_CPUS==GUEST_CPU_COUNT,"SPTM_ROOT_CPUS must equal GUEST_CPU_COUNT");
 #endif
 /* SNAP_ROOT_CACHE_WIDE (compat/root-wide.h): 192 cached user roots instead of
@@ -53,9 +53,9 @@ struct sptm_root_state_compat {
     struct sprr_state sprr[SPTM_ROOT_CPUS];
 };
 #define SPTM_ROOT_STATE_COMPAT sptm_root_state_compat
-_Static_assert(__builtin_offsetof(struct sptm_root_state_compat,switches)==3632,
+_Static_assert(__builtin_offsetof(struct sptm_root_state_compat,switches)==3584+SPTM_ROOT_CPUS*8,
                "root audit counters offset");
-_Static_assert(__builtin_offsetof(struct sptm_root_state_compat,sprr)==3672,
+_Static_assert(__builtin_offsetof(struct sptm_root_state_compat,sprr)==3624+SPTM_ROOT_CPUS*8,
                "root SPRR audit offset");
 /* A set of cache slots: one bit per slot, SPTM_ROOT_CACHE bits. */
 #define SPTM_ROOT_MASK_WORDS (SPTM_ROOT_CACHE/64u)

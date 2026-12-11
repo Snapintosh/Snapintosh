@@ -3151,27 +3151,28 @@ def build(kernelcache, verbose=False, ramdisk=None, root_hash=None, ramdisk_mode
                      handoff_va + DEBUG_TABLE_OFFSET)
 
     # These are monitor stack VAs, not physical-memory boundaries. TXM's
-    # initializer translates all six entries at ...befd3d4..befd578. The
-    # exception/stack predicates compare VAs against these same two ranges.
-    # Keep the stacks separate from the fixed monitor region and the heap.
+    # initializer translates all compiled MAX_CPUS entries (6 on T8140, 16 on
+    # T6041). The exception/stack predicates compare VAs against these same two
+    # ranges. Keep the stacks separate from the fixed monitor region and heap.
     cpu_count = sum(path.startswith('/device-tree/cpus/') and path.count('/') == 3
                     for path in dt.nodes)
     if cpu_count != GUEST_PROFILE.monitor_stack_count or cpu_count != SCRATCH_COUNT:
         raise ValueError('device-tree CPU count disagrees with audited monitor stack layout')
+    txm_stack_count = globals().get('TXM_STACK_SLOTS') or cpu_count
     txm_pa = SPTM_DATA_PA + sptm_span
-    cpu_stack_pa = txm_pa + cpu_count * MONITOR_STACK_GRAIN
+    cpu_stack_pa = txm_pa + txm_stack_count * MONITOR_STACK_GRAIN
     cpu_stack_span = 0x100000
     txm_log_pa = cpu_stack_pa + cpu_stack_span
     txm_rw_pa, txm_ro_pa = txm_log_pa + 0x4000, txm_log_pa + 0x8000
     txm_aspace_pa = txm_ro_pa + MONITOR_STACK_GRAIN
     uat_pa = txm_aspace_pa + TXM_ASPACE_PAGES * MONITOR_STACK_GRAIN
-    if static_trust_window(cpu_count)[0] != uat_pa + 3 * MONITOR_STACK_GRAIN:
+    if static_trust_window(txm_stack_count)[0] != uat_pa + 3 * MONITOR_STACK_GRAIN:
         raise ValueError('static trust window arithmetic disagrees with the monitor layout')
     if uat_pa + 3 * MONITOR_STACK_GRAIN > SCRATCH_PA:
         raise ValueError('monitor stacks exceed their loader reservation')
     stack_vas = [APERTURE_VA + txm_pa - PHYS_BASE + n * MONITOR_STACK_GRAIN
-                 for n in range(cpu_count)]
-    array = bytearray(cpu_count * 8)
+                 for n in range(txm_stack_count)]
+    array = bytearray(txm_stack_count * 8)
     for n, value in enumerate(stack_vas):
         struct.pack_into('<Q', array, n * 8, value)
     for pa in range(txm_pa, uat_pa, MONITOR_STACK_GRAIN):
@@ -3237,7 +3238,7 @@ def build(kernelcache, verbose=False, ramdisk=None, root_hash=None, ramdisk_mode
     struct.pack_into('<Q', chunks[HANDOFF_PA], HANDOFF_TXM_STACKS,
                      handoff_va + TXM_STACK_ARRAY_OFFSET)
     struct.pack_into('<I', chunks[HANDOFF_PA], HANDOFF_TXM_STACK_COUNT,
-                     cpu_count)
+                     txm_stack_count)
     struct.pack_into('<Q', chunks[HANDOFF_PA], HANDOFF_CPU_STACK_LOW,
                      APERTURE_VA + cpu_stack_pa - PHYS_BASE)
     struct.pack_into('<Q', chunks[HANDOFF_PA], HANDOFF_CPU_STACK_HIGH,
@@ -3331,7 +3332,7 @@ def build(kernelcache, verbose=False, ramdisk=None, root_hash=None, ramdisk_mode
         # from the module by the caller, because probes/run.py loads this
         # module into a local and its module-level helpers cannot see it.
         'image_pa': IMAGE_PA,
-        'txm_stacks_pa': txm_pa, 'txm_stack_count': cpu_count, 'txm_log_pa': txm_log_pa,
+        'txm_stacks_pa': txm_pa, 'txm_stack_count': txm_stack_count, 'txm_log_pa': txm_log_pa,
         'txm_rw_pa': txm_rw_pa, 'txm_ro_pa': txm_ro_pa, 'txm_aspace_pa': txm_aspace_pa,
         'trust_cache': trust_cache,
         'panic_state': panic_state,

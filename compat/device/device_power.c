@@ -38,12 +38,19 @@ enum device_result device_models_access_power_at(const struct device_model *mode
          * idle-only backend has no in-flight transaction to retain on gate
          * changes, but no controller MMIO is accepted while clocks are off. */
         unsigned found=0;
-        for (unsigned i=0;i<count;i++)
+        for (unsigned i=0;i<count;i++) {
+#if defined(SNAP_T6041) && SNAP_T6041
+            if (models[i].kind==DEVICE_PMGR_T6041_PS_V1 && !models[i].config[0]) {
+                if (found++ || !valid(&models[i])) return DEVICE_BAD_CONFIG;
+                continue;
+            }
+#endif
             if (models[i].kind==DEVICE_PMGR_ACTIVE_BOOT_V1 && !models[i].config[0]) {
                 if (found++ || !valid(&models[i]) || models[i].base!=0x300700000)
                     return DEVICE_BAD_CONFIG;
                 if ((states[i].pmgr_spi[4]&15)!=15) return DEVICE_BAD_VALUE;
             }
+        }
         if (!found) return DEVICE_BAD_CONFIG;
     }
     if (m->kind==DEVICE_PMGR_ACC_BOOT_POLICY_V1)
@@ -59,6 +66,9 @@ enum device_result device_models_access_power_at(const struct device_model *mode
                 !cpu_boot_registry(models,count)) return DEVICE_BAD_CONFIG;
     }
     int cluster=m->kind==DEVICE_PMC_DVMR_CONFIG_V1 && (offset==0x5c18 || offset==0x5c1c);
+#if defined(SNAP_T6041) && SNAP_T6041
+    cluster = 0;
+#endif
     if (cluster) {
         unsigned pmgr=0,pmp=0,pmc=0,banks[2][2]={{0}};
         if (!venc_binding(models,count,&pmgr,&pmp,&pmc,banks)) return DEVICE_BAD_CONFIG;
@@ -123,6 +133,9 @@ enum device_result device_models_access_power_at(const struct device_model *mode
     }
     int sep_aon=m->kind==DEVICE_PMGR_ACTIVE_BOOT_V1 && !m->config[0] && offset==0x60;
     int sep_dart=sep_dart_model(m);
+#if defined(SNAP_T6041) && SNAP_T6041
+    sep_dart = 0;
+#endif
     if (sep_aon || sep_dart) {
         unsigned pmgr=0,pmp=0,dart=0;
         if (!sep_binding(models,count,&pmgr,&pmp,&dart)) return DEVICE_BAD_CONFIG;

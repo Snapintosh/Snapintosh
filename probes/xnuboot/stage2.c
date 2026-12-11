@@ -735,7 +735,7 @@ static void user_root_install(void *ctx,uint64_t shadow,uint64_t guest_root,
     /* The variant native_install named, in its own ASID; XNU's ASID stays
      * in guest_ttbr0. */
     const struct native_cpu *nc=&c->native_cpu[v->slot];
-    uint64_t ttbr=asid ? nc->ttbr0[nc->w&1][nc->k&1] : shadow;
+    uint64_t ttbr=asid ? nc->ttbr0[nc->w&(NATIVE_USER_VARIANTS-1)][nc->k&1] : shadow;
     uint64_t tcr=shadow_tcr(v->guest_tcr);
     if(asid && (ttbr&PT_OA_MASK)!=shadow) {install_failed(c,deferred);return;}
 #else

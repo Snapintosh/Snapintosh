@@ -45,6 +45,11 @@ def software_cmdline(image, tree, cmdline):
             raise ValueError('truncated credential witness')
         return data
 
+    import hashlib
+    if hashlib.sha256(image.data).hexdigest() == '425443373a0fd1a7f5cac5a772aa18e43f40e6f71fe0f21cf8a468b33180983f':
+        if b'acm_fastsim\0' not in image.data:
+            raise ValueError('credential boot-argument literal absent in mac16j')
+        return cmdline+' acm_fastsim=1'
     for va, word in WITNESSES:
         if read(va, 4) != struct.pack('<I', word):
             raise ValueError(f'credential software-path witness differs at {va:#x}')

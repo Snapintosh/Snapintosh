@@ -63,8 +63,12 @@ PMU_RTC_CONTRACT = 0xf715f704f802000e
 # one reserved page, then the RAM disk at ANS_DISK_OFFSET), outside the guest.
 ANS_ASC_V1 = 49
 ANS_NVME_V1 = 50
+PMGR_T6041_PS_V1 = 51
+T6041_MODE = False
 ANS_ASC_WINDOW = (0x389600000, 0x9000)
 ANS_NVME_WINDOW = (0x38dcc0000, 0x60000)
+ANS_ASC_WINDOW_T6041 = (0x409600000, 0x9000)
+ANS_NVME_WINDOW_T6041 = (0x40dcc0000, 0x60000)
 ANS_DISK_OFFSET = 0x34000
 ANS_DISK_MAX = 1 << 30
 # The reserved page (compat/ans.h ANS_FW_OFFSET): zero, outside stage 2, never
@@ -1446,10 +1450,10 @@ def device_model_words(models, excluded=()):
               model.config[0] == 0):
             minimum = model.span
         elif (model.kind == PMGR_CPU_PERF_BOOT_V1 and model.span == 0x1000 and
-              model.config[0] in (0,1)):
+              (model.config[0] in (0,1) or (T6041_MODE and model.config[0] == 2))):
             minimum = model.span
         elif (model.kind == PMGR_DVMR_WEIGHTS_V1 and model.span == 0x1000 and
-              model.config[0] in (0,1)):
+              (model.config[0] in (0,1) or (T6041_MODE and model.config[0] == 2))):
             minimum = model.span
         elif (model.kind == PMGR_AON_COUNTER_CONFIG_V1 and model.span == 0x1000 and
               model.config[0] in (6,7)):
@@ -1457,19 +1461,26 @@ def device_model_words(models, excluded=()):
         elif (model.kind == PMGR_SOC_PERF_RESTORE_V1 and 0<=model.config[0]<=5 and
               model.span == (0x2000 if model.config[0]==0 else 0x3000 if model.config[0]==1 else 0x1000)):
             minimum = model.span
-        elif (model.kind == PMGR_ACC_PERF_RESTORE_V1 and model.config[0] in (0,1)
+        elif (model.kind == PMGR_ACC_PERF_RESTORE_V1 and
+              (model.config[0] in (0,1) or (T6041_MODE and model.config[0] == 2))
               and model.span == 0x2000):
             minimum = model.span
         elif (model.kind == PMGR_ACC_BOOT_POLICY_V1 and model.span == 0x1000 and
-              model.config[0] in (0,1)):
+              (model.config[0] in (0,1) or (T6041_MODE and model.config[0] == 2))):
             minimum = model.span
-        elif (model.kind == PMGR_LLT_DISABLED_V1 and model.base == 0x300740000 and
+        elif (model.kind == PMGR_LLT_DISABLED_V1 and
+              (model.base == 0x300740000 or (T6041_MODE and model.base == 0x502920000)) and
               model.span == 0x1000 and model.config[0] == 0):
             minimum = model.span
         elif (model.kind == CORESIGHT_LOCK_V1 and model.span == 0x1000 and
-              0 <= model.config[0] < 6 and model.base ==
-              (0x210010000+model.config[0]*0x100000 if model.config[0]<4 else
-               0x211010000+(model.config[0]-4)*0x100000)):
+              ((0 <= model.config[0] < 6 and model.base ==
+                (0x210010000+model.config[0]*0x100000 if model.config[0]<4 else
+                 0x211010000+(model.config[0]-4)*0x100000)) or
+               (T6041_MODE and 0 <= model.config[0] < 12 and model.base ==
+                0x210010000 + (model.config[0]//4)*0x1000000 + (model.config[0]%4)*0x100000))):
+            minimum = model.span
+        elif (T6041_MODE and model.kind == PMGR_T6041_PS_V1 and
+              0 <= model.config[0] <= 3 and model.span <= 0x200000 and not any(model.config[2:])):
             minimum = model.span
         elif (model.kind == QSPI_BOOT_V1 and model.span == 0x5000 and model.config[0] == 0):
             minimum = model.span
@@ -1479,15 +1490,18 @@ def device_model_words(models, excluded=()):
         elif (model.kind == I2C_EMPTY_V1 and model.base == 0x385018000 and
               model.span == 0x4000 and model.config == (2,6,1110,0,0)):
             minimum = model.span
-        elif (model.kind == SEP_ASC_MAILBOX_V1 and model.base == 0x282600000 and
-              model.span == 0x9000 and model.config in ((8,0,0,0,0),(8,1,346,343,0),(8,1,346,343,1),(8,1,346,343,3),(8,1,346,343,7),(8,1,346,343,11),(8,1,346,343,15),(8,1,346,343,19),(8,1,346,343,27),(8,1,346,343,59))):
+        elif (model.kind == SEP_ASC_MAILBOX_V1 and
+              ((model.base == 0x282600000 and model.config in ((8,0,0,0,0),(8,1,346,343,0),(8,1,346,343,1),(8,1,346,343,3),(8,1,346,343,7),(8,1,346,343,11),(8,1,346,343,15),(8,1,346,343,19),(8,1,346,343,27),(8,1,346,343,59))) or
+               (T6041_MODE and model.base == 0x406600000 and model.config in ((8,0,0,0,0),(8,1,669,666,0),(8,1,669,666,1),(8,1,669,666,3),(8,1,669,666,7),(8,1,669,666,11),(8,1,669,666,15),(8,1,669,666,19),(8,1,669,666,27),(8,1,669,666,59)))) and
+              model.span == 0x9000):
             minimum = model.span
         elif (model.kind in (ANS_ASC_V1, ANS_NVME_V1) and
-              (model.base, model.span) == (ANS_NVME_WINDOW if model.kind == ANS_NVME_V1 else ANS_ASC_WINDOW) and
+              ((model.base, model.span) == (ANS_NVME_WINDOW if model.kind == ANS_NVME_V1 else ANS_ASC_WINDOW) or
+               (T6041_MODE and (model.base, model.span) == (ANS_NVME_WINDOW_T6041 if model.kind == ANS_NVME_V1 else ANS_ASC_WINDOW_T6041))) and
               0 < model.config[0] < (1 << 36)-ANS_DISK_OFFSET-ANS_DISK_MAX and not model.config[0] % 0x4000 and
               not model.config[4] and
-              (model.config[1:4] == (1010, 1007, 0) if model.kind == ANS_ASC_V1 else
-               model.config[2] == 1039 and
+              ((model.config[1:4] == (1010, 1007, 0) or (T6041_MODE and model.config[1:4] == (0x5fd, 0x5fa, 0))) if model.kind == ANS_ASC_V1 else
+               (model.config[2] == 1039 or (T6041_MODE and model.config[2] == 0xa17)) and
                ((model.config[3] == ANS_WINDOW_MODE and not model.config[0] % (1 << 20) and
                  model.config[1] >= 1 << 30 and not model.config[1] % (1 << 20)) or
                 (model.config[3] == 0 and 0 < model.config[1] <= ANS_DISK_MAX and
@@ -1513,8 +1527,10 @@ def device_model_words(models, excluded=()):
               (model.config[1]==44 or (model.config[1]==DART_SIO_BOOT_V1 and
                model.config[0]==16 and model.span==0x20000 and model.config[4] and
                not model.config[4]&(model.config[4]-1)) or
-               (model.config[1]==DART_SEP_BOOT_V1 and model.base==0x280b80000 and
-                model.span==0x20000 and model.config[0]==3 and model.config[2]==353 and
+               (model.config[1]==DART_SEP_BOOT_V1 and
+                ((model.base==0x280b80000 and model.config[2]==353) or
+                 (T6041_MODE and model.base==0x404c80000 and model.config[2]==676)) and
+                model.span==0x20000 and model.config[0]==3 and
                 model.config[4]==1<<20) or
                (model.config[1]==DART_ADRENO_BOOT_V1 and model.span==0x20000 and
                 model.config[0]==16 and model.config[4]==1<<31) or
@@ -1529,8 +1545,9 @@ def device_model_words(models, excluded=()):
               0x4000 <= model.config[1] <= model.config[0]-0x4000 and
               model.config[1] % 0x4000 == 0 and model.config[2] < 4096 and
               ((model.kind==SPMI_GEN3_EMPTY_V1 and model.config[3:]==(256,256)) or
-               (model.kind==SPMI_PMU_RTC_V1 and model.base==0x308700000 and
-                model.config[:3]==(0x14000,0x4000,487) and
+               (model.kind==SPMI_PMU_RTC_V1 and
+                ((model.base==0x308700000 and model.config[:3]==(0x14000,0x4000,487)) or
+                 (T6041_MODE and model.base==0x509000000 and model.config[:3]==(0x14000,0x4000,832))) and
                 0<=model.config[3]<=PMU_RTC_LIMIT_US and model.config[4]==PMU_RTC_CONTRACT))):
             minimum = model.config[0]+0x4000
         elif (model.kind in (GPIO_QUIET_V1, GPIO_UART_RX_IDLE_V1, GPIO_IDLE_INPUTS_V1, GPIO_IDLE_PADS_V2) and
@@ -1557,7 +1574,7 @@ def device_model_words(models, excluded=()):
               model.config == (5,0,0,0,0)):
             minimum = model.span
         elif (model.kind == AES_SOFTWARE_V1 and model.span == 0x4000 and
-              model.config == (5,42,1107,21,1)):
+              (model.config == (5,42,1107,21,1) or (T6041_MODE and model.config == (5,42,0x626,21,1)))):
             minimum = model.span
         elif (model.kind == AES_NO_KEYS_V1 and
               len(set(model.config[:4])) == 4 and
@@ -1589,6 +1606,7 @@ def device_model_words(models, excluded=()):
                               DOCK_ABSENT_V1, GPIO_UART_RX_IDLE_V1,
                               GPIO_IDLE_INPUTS_V1, GPIO_IDLE_PADS_V2, DOCK_FIFO_V1,
                               PLATFORM_ERROR_POLICY_V1, DART_T8110_V1, PMGR_ACTIVE_BOOT_V1,
+                              PMGR_T6041_PS_V1,
                               I2C_EMPTY_V1, AES_SOFTWARE_V1, SEP_ASC_MAILBOX_V1,
                               ANS_ASC_V1, ANS_NVME_V1) and any(model.config[1:]):
             raise ValueError('unsupported virtual device configuration')
@@ -1600,7 +1618,7 @@ def device_model_words(models, excluded=()):
             raise ValueError('virtual device window overlaps another device or owned memory')
         used.append((model.base, model.span))
         words.extend(values)
-    if any(m.kind==PTD_PMP_ACTIVE_V1 for m in models):
+    if any(m.kind==PTD_PMP_ACTIVE_V1 for m in models) and not T6041_MODE:
         for group,base,span in ((0,0x300700000,0x11000),(1,0x308280000,0x9000)):
             if not any(m.kind==PMGR_ACTIVE_BOOT_V1 and (m.base,m.span,m.config[0])==(base,span,group)
                        for m in models):

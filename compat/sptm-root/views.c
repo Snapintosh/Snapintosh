@@ -55,10 +55,19 @@ static int canonical_leaf(const struct sptm_memory *m,unsigned flags,
     const struct sptm_user_geometry *g,uint64_t va,uint64_t pte)
 {
     if(sprr_fixed_native_leaf(pte))return 1;
-    if(sprr_pte_class(pte)!=9 || !m->retype_user_tpro)return 0;
-    volatile uint8_t *data=metadata(m,pte&MASK);
-    return data && !get(data,2) && data[2]==SPTM_MAC_USER_TPRO &&
-        sptm_mac_user_leaf_policy(flags,SPTM_MAC_PAGE_TABLE,data[2],va,pte,g)==SPTM_OK;
+    if(sprr_pte_class(pte)==9 && m->retype_user_tpro) {
+        volatile uint8_t *data=metadata(m,pte&MASK);
+        return data && !get(data,2) && data[2]==SPTM_MAC_USER_TPRO &&
+            sptm_mac_user_leaf_policy(flags,SPTM_MAC_PAGE_TABLE,data[2],va,pte,g)==SPTM_OK;
+    }
+#if SNAP_USER_JIT
+    if(sprr_pte_class(pte)==5 && m->retype_user_jit) {
+        volatile uint8_t *data=metadata(m,pte&MASK);
+        return data && !get(data,2) && data[2]==SPTM_MAC_USER_JIT &&
+            sptm_mac_user_leaf_policy(flags,SPTM_MAC_PAGE_TABLE,data[2],va,pte,g)==SPTM_OK;
+    }
+#endif
+    return 0;
 }
 /* Validate owned tables and the currently admitted user-leaf policy before
  * allocating a hardware shadow. Unknown future leaf classes stop explicitly. */

@@ -94,20 +94,34 @@ enum sptm_result sptm_papt_prepare(const struct sptm_memory *m,
     if(!configured(m,b,a,t))return SPTM_BAD_CONFIG;
     if(!((old_type==SPTM_MAC_DEFAULT && (new_type==SPTM_MAC_ROZONE ||
            new_type==SPTM_MAC_USER_EXEC || new_type==SPTM_MAC_USER_TPRO ||
+#if SNAP_USER_JIT
+           new_type==SPTM_MAC_USER_JIT ||
+#endif
            new_type==SPTM_MAC_TXM_DEFAULT)) ||
          ((old_type==SPTM_MAC_ROZONE || old_type==SPTM_MAC_USER_EXEC ||
+#if SNAP_USER_JIT
+           old_type==SPTM_MAC_USER_JIT ||
+#endif
            old_type==SPTM_MAC_USER_TPRO) && new_type==SPTM_MAC_DEFAULT) ||
          (old_type==SPTM_MAC_TXM_DEFAULT && new_type==SPTM_MAC_TXM_OWNED) ||
          (old_type==SPTM_MAC_TXM_OWNED && new_type==SPTM_MAC_DEFAULT)))
         return SPTM_UNSUPPORTED_RETYPE;
     /* Exact selected SPTM startup replay resolves DEFAULT and USER_TPRO to
-     * aperture selector3. The user mapping's selector9 is a separate policy.
-     * See tools/replay-sptm-aperture.py, including its negative ACL control. */
+     * aperture selector3; USER_EXEC and USER_JIT (byte6=0xb in sptm.t8140)
+     * seal the kernel physical aperture to RO/NX selector11. */
     unsigned old_selector=old_type==SPTM_MAC_ROZONE ? 2 :
-                          (old_type==SPTM_MAC_USER_EXEC || old_type==SPTM_MAC_TXM_OWNED) ? 11 :
+                          (old_type==SPTM_MAC_USER_EXEC || old_type==SPTM_MAC_TXM_OWNED
+#if SNAP_USER_JIT
+                           || old_type==SPTM_MAC_USER_JIT
+#endif
+                          ) ? 11 :
                           old_type==SPTM_MAC_TXM_DEFAULT ? 4 : 3;
     unsigned new_selector=new_type==SPTM_MAC_ROZONE ? 2 :
-                          (new_type==SPTM_MAC_USER_EXEC || new_type==SPTM_MAC_TXM_OWNED) ? 11 :
+                          (new_type==SPTM_MAC_USER_EXEC || new_type==SPTM_MAC_TXM_OWNED
+#if SNAP_USER_JIT
+                           || new_type==SPTM_MAC_USER_JIT
+#endif
+                          ) ? 11 :
                           new_type==SPTM_MAC_TXM_DEFAULT ? 4 : 3;
     return prepare_change(m,b,a,moved,pa,old_selector,PT_AP|PT_PXN|PT_UXN,
         ((uint64_t)(new_selector&12)<<4)|((uint64_t)(new_selector&3)<<53),t);

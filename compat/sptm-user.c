@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "sptm-user.h"
+#include "cpu.h"
 #include "sptm-access.h"
 #include "sptm-nx-update.h"
 #include "sptm-refs.h"

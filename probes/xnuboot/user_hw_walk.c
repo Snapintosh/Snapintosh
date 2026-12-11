@@ -62,7 +62,7 @@ static int hw_prepare_leaf(void *ctx,uint64_t root,uint64_t va,unsigned shift,ui
 {
     struct context *c=ctx;struct hw_walk_root *r=hw_root(c,root);
     if(!r || shift!=12)return 0;
-    if(sprr_pte_class(pte)!=9)return 1;
+    if(!sprr_dynamic_user_class(pte))return 1;
     struct hw_walk_ops o=hw_ops(c);struct hw_walk_tlb t={hw_tlb_range,c};
     return hw_walk_before_tpro(&o,r,va,UINT64_C(1)<<shift,&t,&c->hw_walk->stats);
 }
@@ -86,7 +86,7 @@ static int hw_prepare_update(void *ctx,uint64_t root,uint64_t va,unsigned shift,
 {
     struct context *c=ctx;struct hw_walk_root *r=hw_root(c,root);
     if(!r || shift!=12)return 0;
-    if(sprr_pte_class(next)!=9 || sprr_pte_class(old)==9)return 1;
+    if(!sprr_dynamic_user_class(next) || sprr_dynamic_user_class(old))return 1;
     struct hw_walk_ops o=hw_ops(c);struct hw_walk_tlb t={hw_tlb_range,c};
     return hw_walk_before_tpro(&o,r,va,UINT64_C(1)<<shift,&t,&c->hw_walk->stats);
 }
@@ -185,8 +185,8 @@ static void hw_install_user(struct context *c,uint64_t root,uint64_t asid,unsign
     unsigned flags=(unsigned)r->entry.flags;
     struct sprr_state initial={0};sprr_root_reset(&initial,flags);
     struct native_cpu *n=&c->native_cpu[v->slot];
-    uint64_t ttbr0[2][2];
-    for(unsigned w=0;w<2;w++)for(unsigned k=0;k<2;k++)ttbr0[w][k]=hw_walk_ttbr0(r,w);
+    uint64_t ttbr0[NATIVE_USER_VARIANTS][2];
+    for(unsigned w=0;w<NATIVE_USER_VARIANTS;w++)for(unsigned k=0;k<2;k++)ttbr0[w][k]=hw_walk_ttbr0(r,w);
     uint64_t ttbr=native_install(n,(const uint64_t (*)[2])ttbr0,0,initial.uperm,initial.pperm,0);
     if(!ttbr) {c->user_view_failed=1;c->root_install_failures++;return;}
     c->native_stats.installs++;c->hw_walk->stats.installs++;

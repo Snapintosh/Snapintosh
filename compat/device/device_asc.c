@@ -172,8 +172,13 @@ enum device_result device_sep_rom_step(const struct device_model *model,
         if((prior&~0xff00UL)==0x200ff && stage<=1)
             expected=((stage ? 2UL : 1UL)<<32)|0x6600ff|tag;
         else if((prior&~0xff00UL)==0x500ff && stage==1)expected=0x6900ff|tag;
+#if defined(SNAP_T6041) && SNAP_T6041
+        else if((prior&0x0fff00ffUL)==0x000600ffUL && stage==2 &&
+                (prior>>32)<<12==s->rom_firmware_iova)expected=0x6a00ff|tag;
+#else
         else if((prior&0xffff00ffUL)==0x200600ff && stage==2 &&
                 (prior>>32)<<12==s->rom_firmware_iova)expected=0x6a00ff|tag;
+#endif
         else if((prior&255)==254 && stage==3 && (prior>>32)<<12==s->rom_shared_iova &&
                 ((prior>>16)&65535)<<12==s->rom_shared_size)expected=0;
         else return DEVICE_BAD_CONFIG;
@@ -245,7 +250,11 @@ enum device_result device_sep_rom_step(const struct device_model *model,
         /* Initialize this virtual bootstrap instance exactly once. The next
          * status now reports phase2; no native TZ0 code has been executed. */
         next=1;response=0x6900ff|tag;
+#if defined(SNAP_T6041) && SNAP_T6041
+    } else if((request&0x0fff00ffUL)==0x000600ffUL) {
+#else
     } else if((request&0xffff00ffUL)==0x200600ff) {
+#endif
         /* Pinned J700 native wire: payload type 0, selected slot 2. The
          * original client packs slot<<4 in PARAM; other slots stay refused. */
         if(stage!=1 || s->rom_status_replies<2 || s->reply_count ||

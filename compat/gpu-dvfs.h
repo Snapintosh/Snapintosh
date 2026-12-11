@@ -61,6 +61,22 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(SNAP_PLATFORM_SP11) && SNAP_PLATFORM_SP11
+#ifndef SNAP_GPU_DVFS_MAX_OPP
+#define SNAP_GPU_DVFS_MAX_OPP 4
+#endif
+_Static_assert(SNAP_GPU_DVFS_MAX_OPP >= 1 && SNAP_GPU_DVFS_MAX_OPP <= 9,
+               "SP11 X1E80100 X1-85 pre-ACD ceiling is OPP 9 = 1100 MHz (TURBO_L1, speed_bin <= 2; default 4 = 687 MHz)");
+#ifndef DVFS_WARM_MC
+#define DVFS_WARM_MC 58000
+#endif
+#ifndef DVFS_HOT_MC
+#define DVFS_HOT_MC 72000
+#endif
+#ifndef DVFS_HYST_MC
+#define DVFS_HYST_MC 2000
+#endif
+#else
 #ifndef SNAP_GPU_DVFS_MAX_OPP
 #define SNAP_GPU_DVFS_MAX_OPP 11
 #endif
@@ -75,6 +91,7 @@ _Static_assert(SNAP_GPU_DVFS_MAX_OPP >= 1 && SNAP_GPU_DVFS_MAX_OPP <= 11,
 #ifndef DVFS_HYST_MC
 #define DVFS_HYST_MC 3000
 #endif
+#endif
 
 #define GPU_DVFS_MAGIC UINT64_C(0x3153564644555047) /* GPUDVFS1 */
 #define GPU_DVFS_ABI 4u
@@ -84,13 +101,32 @@ _Static_assert(SNAP_GPU_DVFS_MAX_OPP >= 1 && SNAP_GPU_DVFS_MAX_OPP <= 11,
 #define GPU_DVFS_DOWN_WINDOWS 3u
 #define GPU_DVFS_HISPEED_PCT 90u
 #define GPU_DVFS_TARGET_PCT 70u
+#if defined(SNAP_PLATFORM_SP11) && SNAP_PLATFORM_SP11
+#define GPU_DVFS_SEND_MS 50u        /* Linux a6xx_hfi HFI_RSP_TIMEOUT bump for X1E80100 TURBO corners */
+#else
 #define GPU_DVFS_SEND_MS 10u
+#endif
 #define GPU_DVFS_RACE_US 2000u      /* an IB this long counts as long (report only since ABI 3) */
 /* G19: the ceiling is held this long after the last GPU activity (cycle.py --gpu-dvfs-hold). */
 #ifndef SNAP_GPU_DVFS_HOLD_MS
 #define SNAP_GPU_DVFS_HOLD_MS 1500
 #endif
 _Static_assert(SNAP_GPU_DVFS_HOLD_MS >= 300 && SNAP_GPU_DVFS_HOLD_MS <= 5000, "hold 300..5000 ms");
+#if defined(SNAP_PLATFORM_SP11) && SNAP_PLATFORM_SP11
+/* SP11 tablet clamps: die = TSENS3 (GPU/SoC bank), spot = all 50 Hamoa TSENS sensors. */
+#ifndef GPU_DVFS_DIE_WARM_MC
+#define GPU_DVFS_DIE_WARM_MC 58000
+#endif
+#ifndef GPU_DVFS_DIE_HOT_MC
+#define GPU_DVFS_DIE_HOT_MC 72000
+#endif
+#ifndef GPU_DVFS_SPOT_WARM_MC
+#define GPU_DVFS_SPOT_WARM_MC 65000
+#endif
+#ifndef GPU_DVFS_SPOT_HOT_MC
+#define GPU_DVFS_SPOT_HOT_MC 78000
+#endif
+#else
 /* G20: two clamps. die: every valid sensor outside the CPU-core banks (tsens0/2/4); hotspot: all 92. */
 #ifndef GPU_DVFS_DIE_WARM_MC
 #define GPU_DVFS_DIE_WARM_MC 75000
@@ -104,6 +140,7 @@ _Static_assert(SNAP_GPU_DVFS_HOLD_MS >= 300 && SNAP_GPU_DVFS_HOLD_MS <= 5000, "h
 #ifndef GPU_DVFS_SPOT_HOT_MC
 #define GPU_DVFS_SPOT_HOT_MC 93000
 #endif
+#endif
 _Static_assert(GPU_DVFS_DIE_WARM_MC < GPU_DVFS_DIE_HOT_MC && GPU_DVFS_SPOT_WARM_MC < GPU_DVFS_SPOT_HOT_MC &&
                GPU_DVFS_DIE_HOT_MC <= GPU_DVFS_SPOT_HOT_MC && GPU_DVFS_SPOT_HOT_MC < 95000,
                "both clamps reach OPP 1 below the thermal guard's 95 C stop");
@@ -112,6 +149,18 @@ _Static_assert(GPU_DVFS_DIE_WARM_MC < GPU_DVFS_DIE_HOT_MC && GPU_DVFS_SPOT_WARM_
 #define SNAP_GPU_DVFS_MIDFLIGHT 1
 #endif
 
+#if defined(SNAP_PLATFORM_SP11) && SNAP_PLATFORM_SP11
+/* Verified SP11 X1E80100 Adreno X1-85 pre-ACD OPPs (upstream Linux x1e80100.dtsi rows 1..9,
+ * valid for speed_bin <= 2; RPMh corners 64..416 verified present in SP11 cmd_db gfx.lvl/gmxc.lvl). */
+static const uint32_t GPU_DVFS_MHZ[GPU_DVFS_OPPS] = {300, 390, 550, 687, 744, 800, 925, 1000, 1100, 1100, 1100};
+static const uint32_t GPU_DVFS_LEVEL[GPU_DVFS_OPPS] = {64, 64, 128, 192, 224, 256, 320, 384, 416, 416, 416};
+static const uint32_t GPU_DVFS_KBPS[GPU_DVFS_OPPS] = {2136719, 3000000, 6074219, 8171875, 10687500,
+                                                      12449219, 14398438, 14398438, 14398438, 14398438, 14398438};
+
+/* SP11 GPU arena layout (q1n1 sp11gpu.py ARENA_OFF). */
+#define GPU_DVFS_STATE_OFF  0x0089000u    /* host record ('state', 4 KiB) */
+#define GPU_DVFS_HFI_OFF    0x0024000u    /* 'gmu_hfi', 16 KiB */
+#else
 /* q1n1 adreno_x2.py GPU_OPPS rows 1..11 (glymur.dtsi gpu_opp_table; speed bin 1 allows all of them, RPMh levels
  * 56..452) and their peak bandwidths. The bw index of each GX_BW_PERF_VOTE is computed at start the way
  * a16gpu_stage3.perf_vote does it over the table q1n1 sent (O5): 1 + the distinct lower bandwidths among its OPPs. */
@@ -123,6 +172,7 @@ static const uint32_t GPU_DVFS_KBPS[GPU_DVFS_OPPS] = {2136719, 6074219, 12449219
 /* The arena (q1n1 adreno_x2.py ARENA_LAYOUT) and the GMU registers. */
 #define GPU_DVFS_STATE_OFF  0x0100000u    /* host record ('state') */
 #define GPU_DVFS_HFI_OFF    0x0114000u    /* 'gmu_hfi', 16 KiB */
+#endif
 #define GPU_DVFS_HFI_BYTES  0x0004000u
 #define GPU_DVFS_HOST_MAGIC UINT64_C(0x3353363141314151)   /* "QA1A16S3" */
 #define GPU_DVFS_HOST_SEQ   (7u * 8u)     /* HOST_FIELDS index 7: hfi_seq */

@@ -97,8 +97,14 @@ enum sptm_result sptm_mac_update_user_region(const struct sptm_memory *m,
         if((plan[i].old&3)!=3)continue;
         r=data_type(m,plan[i].old,&g,&type);if(r)return r;
         if(type!=SPTM_MAC_DEFAULT && type!=SPTM_MAC_USER_EXEC &&
+#if SNAP_USER_JIT
+           type!=SPTM_MAC_USER_JIT &&
+#endif
            type!=SPTM_MAC_USER_TPRO && type!=SPTM_MAC_IO)return SPTM_TYPE_MISMATCH;
         if(type==SPTM_MAC_USER_TPRO && !m->retype_user_tpro)return SPTM_BAD_CONFIG;
+#if SNAP_USER_JIT
+        if(type==SPTM_MAC_USER_JIT && !m->retype_user_jit)return SPTM_BAD_CONFIG;
+#endif
         r=sptm_mac_user_leaf_policy(root_meta[10],table_meta[2],type,addr,plan[i].old,&g);
         if(r)return r;
         r=sptm_mac_user_update_typed(plan[i].old,plan[i].requested,options,type,&plan[i].next);
@@ -269,8 +275,14 @@ enum sptm_result sptm_mac_update_mixed_disjoint(const struct sptm_memory *m,
     /* Every user data type; the leaf policy below checks old and new PTEs
      * against the frame's own type, as UNMAP_DISJOINT's target check does. */
     if(data[2]!=SPTM_MAC_DEFAULT && data[2]!=SPTM_MAC_USER_EXEC &&
+#if SNAP_USER_JIT
+       data[2]!=SPTM_MAC_USER_JIT &&
+#endif
        data[2]!=SPTM_MAC_USER_TPRO)return SPTM_TYPE_MISMATCH;
     if(data[2]==SPTM_MAC_USER_TPRO && !m->retype_user_tpro)return SPTM_BAD_CONFIG;
+#if SNAP_USER_JIT
+    if(data[2]==SPTM_MAC_USER_JIT && !m->retype_user_jit)return SPTM_BAD_CONFIG;
+#endif
     if(scratch<m->frame_map_pa+map_size && scratch+count*8>m->frame_map_pa)return SPTM_BAD_ADDRESS;
     for(uint64_t p=scratch&PA_MASK;;p+=PAGE_SIZE) {
         if(sptm_managed_frame(m,p))return SPTM_BAD_ADDRESS;
@@ -466,6 +478,9 @@ enum sptm_result sptm_mac_unmap_user_disjoint(const struct sptm_memory *m,
        sptm_managed_frame(m,scratch))return SPTM_BAD_ADDRESS;
     volatile uint8_t *data;enum sptm_result r=metadata(m,target,&data);if(r)return r;
     if(data[2]!=SPTM_MAC_DEFAULT && data[2]!=SPTM_MAC_USER_EXEC &&
+#if SNAP_USER_JIT
+       data[2]!=SPTM_MAC_USER_JIT &&
+#endif
        data[2]!=SPTM_MAC_USER_TPRO)return SPTM_TYPE_MISMATCH;
     volatile uint8_t *input_meta=m->map(m->ctx,
         m->frame_map_pa+((list-m->frame_low)>>14)*16,16);

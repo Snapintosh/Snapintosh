@@ -44,7 +44,32 @@ static inline int pmu_rtc_transfer(struct device_pmu_rtc *s, uint32_t command,
     unsigned op=command&255, sid=(command>>8)&15, address=command>>16;
     unsigned read=op>=0x38 && op<=0x3f, write=op>=0x30 && op<=0x37, n=(op&7)+1;
     s->last_command=command; s->last_length=n;
+#if defined(SNAP_T6041) && SNAP_T6041
+    if (!s->ready || (sid!=14 && sid!=11) || (!read && !write)) goto refused;
+    if (sid==11) {
+        if (address>=0x2002 && address<=0x2007 && n<=0x2008-address) {
+            uint64_t ticks;
+            if (!read || !pmu_rtc_sample(s,now,&ticks)) goto refused;
+            uint64_t raw=ticks<<1;
+            for (unsigned i=0;i<n;i++) output[i]=(uint8_t)(raw>>(8*(address-0x2002+i)));
+            s->counter_reads++; return 1;
+        }
+        if (address>=0x2100 && address<=0x2105 && n<=0x2106-address) {
+            unsigned at=address-0x2100;
+            if (read) {
+                for (unsigned i=0;i<n;i++) output[i]=s->offset[at+i];
+                s->offset_reads++;
+            } else {
+                for (unsigned i=0;i<n;i++) s->offset[at+i]=input[i];
+                s->offset_writes++;
+            }
+            return 1;
+        }
+        goto refused;
+    }
+#else
     if (!s->ready || sid!=14 || (!read && !write)) goto refused;
+#endif
     if (address>=0xf802 && address<=0xf807 && n<=0xf808-address) {
         uint64_t ticks;
         if (!read || !pmu_rtc_sample(s,now,&ticks)) goto refused;
@@ -103,7 +128,15 @@ static inline int pmu_scratch_transfer(struct device_pmu_scratch *s, uint32_t co
     unsigned op=command&255, sid=(command>>8)&15, address=command>>16;
     unsigned read=op>=0x38 && op<=0x3f, write=op>=0x30 && op<=0x37, n=(op&7)+1;
     uint8_t *bytes;
+#if defined(SNAP_T6041) && SNAP_T6041
+    if ((sid!=14 && sid!=11) || (!read && !write)) return 0;
+    if (sid==11) {
+        if (address>=0xf800 && address+n<=0xf900) bytes=s->legacy+(address-0xf800);
+        else return 0;
+    } else
+#else
     if (sid!=14 || (!read && !write)) return 0;
+#endif
     if (address>=0xf700 && address+n<=0xf800) {
         if ((address<0xf708 && address+n>0xf704) || (address<0xf717 && address+n>0xf715))
             return 0;

@@ -2,6 +2,7 @@
 #pragma once
 #include "shadow.h"
 #include "sprr-table-memo.h"
+#include "../compat/cpu.h"
 #include "../compat/sprr.h"
 
 /* Sparse private copies of a canonical kernel shadow. The caller prepares
@@ -14,7 +15,7 @@
  * service lock, cache publication, architectural invalidation and register
  * commit. A failing write callback is terminal: never resume a partial sync.
  * alloc must return fresh, zeroed pages that cannot alias any source table. */
-#define SPRR_VIEW_CPUS 6u
+#define SPRR_VIEW_CPUS GUEST_CPU_COUNT
 /* SNAP_VIEW_RECLAIM (opt-in; cycle.py installed-fresh --view-reclaim): the
  * pool holds 256 tables instead of 128, and sprr_views_reclaim gives back the
  * kernel copies no protected leaf needs any more. Off, every layout and the
@@ -33,7 +34,11 @@
 #define SNAP_VIEW_RECLAIM 0
 #endif
 #if SNAP_VIEW_RECLAIM
+#if defined(SNAP_T6041) && SNAP_T6041
+#define SPRR_VIEW_TABLES 512u
+#else
 #define SPRR_VIEW_TABLES 256u
+#endif
 #else
 #define SPRR_VIEW_TABLES 128u
 #endif
@@ -106,6 +111,18 @@ struct sprr_store_compare_stats {
 int sprr_views_sync_cpu_compared(struct sprr_views *,const struct shadow *,unsigned cpu,
     uint64_t pperm,sprr_table_reader source,sprr_table_reader destination,
     struct sprr_store_compare_stats *);
+#ifndef SNAP_KERNEL_MEMO_SYNC
+#define SNAP_KERNEL_MEMO_SYNC 0
+#endif
+#if SNAP_KERNEL_MEMO_SYNC
+/* Sync only the kernel view tables whose bit is set in dirty_mask, skipping
+ * tables whose canonical source and metadata were just proven bit-for-bit
+ * equal to the saved reuse snapshot under an unchanged pperm for this CPU.
+ * Child-before-parent commit order and all preflight/write checks remain. */
+int sprr_views_sync_cpu_dirty(struct sprr_views *,const struct shadow *,unsigned cpu,
+    uint64_t pperm,sprr_table_reader source,sprr_table_reader destination,
+    struct sprr_store_compare_stats *,const uint64_t dirty_mask[SPRR_VIEW_TABLES/64]);
+#endif
 /* Read-only differential check of every installed private descriptor. */
 int sprr_views_verify_cpu(struct sprr_views *,const struct shadow *,unsigned cpu,
                           uint64_t pperm);
@@ -143,7 +160,11 @@ struct sprr_view_classes {uint64_t tables,pages,classes;};
 #define SNAP_CLASS_PROOF_WIDE 0
 #endif
 #if SNAP_CLASS_PROOF_WIDE
+#if defined(SNAP_T6041) && SNAP_T6041
+#define SPRR_CLASS_WALK_TABLES 131072
+#else
 #define SPRR_CLASS_WALK_TABLES 61440
+#endif
 #else
 #define SPRR_CLASS_WALK_TABLES 8192
 #endif

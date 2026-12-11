@@ -20,7 +20,7 @@ static uint64_t fast_far(void *ctx) {uint64_t v;(void)ctx;__asm__ volatile("mrs 
 static int fast_secondary_pending(struct context *c)
 {
     if(!c->secondary_base)return 0;
-    for(unsigned i=1;i<6;i++) {
+    for(unsigned i=1;i<GUEST_CPU_COUNT;i++) {
         if(!(c->host_cpus->mask&(1U<<i)))continue;
         struct secondary *s=secondary_of(c,i);
         if(!s->on_result && __atomic_load_n(&s->phase,__ATOMIC_ACQUIRE)<3)return 1;
@@ -470,6 +470,63 @@ static void fast_el0_note(void *ctx,unsigned kind,uint64_t pc,uint32_t word,uint
     el0_memo_keep(&EL0M(c)[v->slot],pc,root);
 #endif
 }
+#if SNAP_NATIVE_TABLES && SNAP_FAST_EL0_UPERM_WRITE
+static int fast_el0_change_uperm(void *ctx,uint64_t value)
+{
+    struct context *c=ctx;struct vcpu *v=vcpu_of(c);
+    unsigned slot=(unsigned)v->slot;
+    struct sptm_root_cached *e=user_return_root(c);
+    if(!e)return 0;
+    struct user_view_state *state=&c->user_view_state[slot];
+    struct native_cpu *n=&c->native_cpu[slot];unsigned w=n->w;
+    if(!native_set_uperm(n,value,(int)state->el0)) {
+        __atomic_store_n(&c->user_view_failed,1,__ATOMIC_RELAXED);
+        return 0;
+    }
+    if(n->w!=w)__atomic_fetch_add(&c->native_stats.flips,1,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&c->native_stats.proof_skips,1,__ATOMIC_RELAXED);
+    state->uperm=value;state->shadow=user_hw_root(c,e,slot);
+    return !__atomic_load_n(&c->user_view_failed,__ATOMIC_RELAXED);
+}
+/* Lock-free EL0 MSR SPRR_UPERM: switches only this CPU's pre-built native
+ * TTBR0 variant. First write on each CPU, periodic audit samples, and any
+ * invalid state/value decline with nothing modified to the locked path. */
+static int fast_el0_write_uperm(void *ctx,uint32_t word,uint64_t *regs,
+                                uint64_t pc,uint64_t saved,uint64_t root)
+{
+    struct context *c=ctx;struct vcpu *v=vcpu_of(c);
+    unsigned slot=(unsigned)v->slot;
+    struct user_view_state *state=&c->user_view_state[slot];
+    struct sprr_uperm_update_state *u=&c->sprr_uperm_update[slot];
+    struct sprr_state *s=&c->user_roots.sprr[slot];
+    struct native_cpu *n=&c->native_cpu[slot];
+    if(!state->el0 || !u->root || !((u->writes+1)&AUDIT_SAMPLE_MASK) || !n->installed)return 0;
+    struct sptm_root_cached *e=user_return_root(c);
+    if(!e || e->root!=root || !sprr_fixed_state_valid(s))return 0;
+    uint64_t before=s->uperm,value=(word&31)==31 ? 0 : regs[word&31];
+#if SNAP_USER_JIT
+    int allow_tpro=(s->umprr&0xc0000)==0x40000;
+    int allow_jit=(s->umprr&0x00c00)==0x00800;
+    if((value&~SPRR_UPERM_MUTABLE)!=SPRR_UPERM_INITIAL ||
+       !(allow_tpro || allow_jit) ||
+       ((value&SPRR_UPERM_TPRO_WRITE) && !allow_tpro) ||
+       ((value&SPRR_UPERM_JIT_WRITE) && !allow_jit))return 0;
+#else
+    if((value&~SPRR_UPERM_TPRO_WRITE)!=SPRR_UPERM_INITIAL ||
+       (s->umprr&0xc0000)!=0x40000)return 0;
+#endif
+    unsigned next_w=native_variant_w(value,n->pperm,1);
+    if(next_w>=NATIVE_USER_VARIANTS || !n->ttbr0[next_w][n->k])return 0;
+    if(sprr_user_write(s,word,regs,fast_el0_change_uperm,c)!=SPRR_OK)return 0;
+    u->writes++;u->changes+=before!=value;u->pc=pc;u->word=word;
+    u->before=before;u->after=value;u->spsr=saved;u->umprr=s->umprr;
+    __asm__ volatile("mrs %0, sp_el0":"=r"(u->sp));
+#if SNAP_EL0_MEMO
+    el0_memo_keep(&EL0M(c)[slot],pc,root);
+#endif
+    return 1;
+}
+#endif
 #endif
 /* 1: the vector entry or ERET was handled without the service lock. 0: take
  * the locked path, which repeats the classification and handles it unchanged. */
@@ -502,7 +559,11 @@ static int fast_crossing(struct context *c,uint64_t *frame,uint64_t esr,uint64_t
     }
 #if SNAP_FAST_EL0_SYSREG
     const struct clock_backend clock={c,clock_counter,clock_control};
-    const struct fast_el0_hw el0_hw={.ctx=c,.fetch=fast_el0_word,.clock=&clock,.note=fast_el0_note};
+    const struct fast_el0_hw el0_hw={.ctx=c,.fetch=fast_el0_word,.clock=&clock,.note=fast_el0_note
+#if SNAP_NATIVE_TABLES && SNAP_FAST_EL0_UPERM_WRITE
+        ,.write_uperm=fast_el0_write_uperm
+#endif
+    };
     uint64_t el0_spsr=0;
     const struct fast_el0_vcpu el0_state={&v->clock,&c->user_roots.sprr[v->slot],frame,
         c->exit_profile.cpu[v->slot].el0,&el0_spsr};

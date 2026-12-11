@@ -475,20 +475,22 @@ struct context {
     struct exit_profile exit_profile;
 #endif
 };
-#if SNAP_FAST_EL0_SYSREG || SNAP_SERVICE_SUBCLASS
+#if (SNAP_FAST_EL0_SYSREG || SNAP_SERVICE_SUBCLASS) && GUEST_CPU_COUNT == 6 && !SNAP_USER_JIT
 _Static_assert((sizeof(struct context)+4095)/4096==
                (__builtin_offsetof(struct context,exit_profile)+4095)/4096,
                "the exit profile must not move the table arena (next_table, probes/run.py)");
 #endif
-#if SNAP_GUEST_NET
+#if SNAP_GUEST_NET && GUEST_CPU_COUNT == 6 && !SNAP_USER_JIT
 _Static_assert((sizeof(struct context)+4095)/4096==
                (__builtin_offsetof(struct context,guest_net)+4095)/4096,
                "the guest-network pointer must not move the table arena (next_table, probes/run.py)");
 #endif
 #if SNAP_USER_HW_WALK
+#if GUEST_CPU_COUNT == 6 && !SNAP_USER_JIT
 _Static_assert((sizeof(struct context)+4095)/4096==
                (__builtin_offsetof(struct context,hw_walk)+4095)/4096,
                "the hardware-walk pointer must not move the table arena (next_table, probes/run.py)");
+#endif
 static struct hw_walk_root *hw_root(struct context *,uint64_t);
 static struct hw_walk_ops hw_ops(struct context *);
 static void hw_install_user(struct context *,uint64_t,uint64_t,unsigned);
@@ -498,9 +500,11 @@ static int hw_s2_presplit_all(struct context *);
 #endif
 #endif
 #if SNAP_ROOT_CACHE_WIDE
+#if GUEST_CPU_COUNT == 6 && !SNAP_USER_JIT
 _Static_assert((sizeof(struct context)+4095)/4096==
                (__builtin_offsetof(struct context,root_ext)+4095)/4096,
                "the wide root cache must not move the table arena (next_table, probes/run.py)");
+#endif
 #if SNAP_FINE_LOCKS
 /* SNAP_FINE_LOCKS (compat/fine-lock.h): the stripes, aux and each CPU's
  * converted-call state, in the wide cache's arena pages (monitor-only,

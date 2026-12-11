@@ -123,6 +123,12 @@ static int kernel_refresh_impl(struct context *c)
     struct sprr_reuse_state *reuse=&c->kernel_reuse_state;
     uint64_t pp[GUEST_CPU_COUNT];
     for(unsigned cpu=0;cpu<GUEST_CPU_COUNT;cpu++)pp[cpu]=c->user_roots.sprr[cpu].pperm;
+#if SNAP_KERNEL_MEMO_SYNC && SNAP_REUSE_MATCH_MAPPED && SNAP_VIEW_TABLE_READ && SNAP_VIEW_STORE_COMPARE && !SNAP_TOKEN_TRIM
+    uint64_t dirty_mask[SPRR_VIEW_TABLES/64];
+    int audit_exact=!((reuse->calls+1)&AUDIT_SAMPLE_MASK);
+    int match=sprr_reuse_diff_mapped(reuse,&c->kernel_views,&s,pp,class_table_read,c,
+                                     &c->table_memo,audit_exact,dirty_mask);
+#else
 #if SNAP_TOKEN_TRIM
     int match=token_trim_match(c,reuse,&s,pp);
 #elif SNAP_REUSE_MATCH_MAPPED
@@ -133,8 +139,9 @@ static int kernel_refresh_impl(struct context *c)
 #else
     int match=sprr_reuse_match(reuse,&c->kernel_views,&s,pp);
 #endif
+#endif
     if(match<0) {c->kernel_view_failed=1;return 0;}
-    if(match) {
+    if(match==1) {
         /* Differential read-only verification of one in 64 cache hits (one
          * in 1024 with SNAP_AUDIT_SPARSE). No bad copy is silently repaired by
          * the verification pass. */
@@ -153,6 +160,44 @@ static int kernel_refresh_impl(struct context *c)
         }
         return 1;
     }
+#if SNAP_KERNEL_MEMO_SYNC && SNAP_REUSE_MATCH_MAPPED && SNAP_VIEW_TABLE_READ && SNAP_VIEW_STORE_COMPARE && !SNAP_TOKEN_TRIM
+    if(match==2) {
+        /* Metadata matches the saved snapshot; only tables in dirty_mask
+         * changed (typically 1 of ~116 on RETYPE). Sync only dirty tables on
+         * CPUs whose PPERM is unchanged, and full-sync any CPU whose PPERM
+         * changed, then update only dirty_mask rows in reuse->words. */
+        uint64_t saved_pp[GUEST_CPU_COUNT];
+        for(unsigned cpu=0;cpu<GUEST_CPU_COUNT;cpu++)saved_pp[cpu]=reuse->pperm[cpu];
+        reuse->valid=0;
+        for(unsigned cpu=0;cpu<GUEST_CPU_COUNT;cpu++) {
+            int ok=(saved_pp[cpu]==pp[cpu])
+                ? sprr_views_sync_cpu_dirty(&c->kernel_views,&s,cpu,pp[cpu],
+                      kernel_view_table_read,private_copy_table_read,
+                      &c->view_store_compare[0],dirty_mask)
+                : kernel_sync_view(c,&s,cpu,pp[cpu]);
+            if(!ok) {c->kernel_view_failed=1;return 0;}
+            if(!kernel_publish_cpu(c,cpu))return 0;
+        }
+        if(!sprr_reuse_update_dirty(reuse,&c->kernel_views,&s,pp,class_table_read,c,
+                                    &c->table_memo,dirty_mask)) {
+            c->kernel_view_failed=1;return 0;
+        }
+        if(!(reuse->saves&AUDIT_SAMPLE_MASK)) {
+#if SNAP_UPDATE_DISJOINT_FAST
+            if(!sprr_views_verify_all(&c->kernel_views,&s,pp)) {
+                reuse->mismatches++;reuse->valid=0;c->kernel_view_failed=1;return 0;
+            }
+#else
+            for(unsigned cpu=0;cpu<GUEST_CPU_COUNT;cpu++)
+                if(!sprr_views_verify_cpu(&c->kernel_views,&s,cpu,pp[cpu])) {
+                    reuse->mismatches++;reuse->valid=0;c->kernel_view_failed=1;return 0;
+                }
+#endif
+            reuse->verified++;
+        }
+        return 1;
+    }
+#endif
     reuse->valid=0;
 #endif
     for(unsigned cpu=0;cpu<GUEST_CPU_COUNT;cpu++) {
@@ -169,6 +214,14 @@ static int kernel_refresh_impl(struct context *c)
     if(!sprr_reuse_save(reuse,&c->kernel_views,&s,pp)) {
         c->kernel_view_failed=1;return 0;
     }
+#if SNAP_KERNEL_MEMO_SYNC && SNAP_REUSE_MATCH_MAPPED && SNAP_VIEW_TABLE_READ && SNAP_VIEW_STORE_COMPARE && !SNAP_TOKEN_TRIM
+    if(sprr_table_memo_usable(&c->table_memo)) {
+        reuse->memo_proof=c->table_memo.clock;
+        reuse->memo_proven=1;
+    } else {
+        reuse->memo_proven=0;
+    }
+#endif
 #if SNAP_TOKEN_TRIM
     token_trim_prove(c);
 #endif
@@ -577,6 +630,23 @@ static volatile uint8_t *sptm_shadow_map(void *ctx,uint64_t pa,uint64_t size)
 #endif
     return (volatile uint8_t *)pa;
 }
+static void papt_commit_noted(struct context *c,const struct sptm_memory *m,
+                              const struct sptm_papt_change *change)
+{
+#if SNAP_KERNEL_MEMO_SYNC && SNAP_USER_TREE_MEMO
+    /* sptm_papt_prepare mapped shadow[0..3] before the first shadow_tlb_sync,
+     * which may have advanced kernel_reuse_state.memo_proof past those earlier
+     * notes; re-note every canonical page being overwritten before commit. */
+    for(unsigned i=0;i<change->count;i++)
+        for(unsigned k=0;k<4;k++)
+            if(change->leaf[i].shadow[k])
+                sprr_table_memo_note(&c->table_memo,
+                    (uint64_t)(uintptr_t)change->leaf[i].shadow[k]&~4095UL);
+#else
+    (void)c;
+#endif
+    sptm_papt_commit(m,change);
+}
 
 /* UPDATE_REGION/DISJOINT, SLIDE_REGION and the two aperture commits hold
  * mapped canonical pointers and write bytes directly. Invalidate before
@@ -672,6 +742,9 @@ static int gfx_power_idle(void *ctx)
 }
 
 static int sptm_retype_user_tpro(void *,uint64_t,uint64_t,uint64_t);
+#if SNAP_USER_JIT
+static int sptm_retype_user_jit(void *,uint64_t,uint64_t,uint64_t);
+#endif
 static struct sptm_moved xnu_moved(const struct context *);
 /* AppleSEPFirmware::releaseFirmware (0xfffffe00099c3904) frees the SEPFW
  * extent through ml_static_mfree (0xfffffe000ba89dd0) once the SEP is up.
@@ -699,6 +772,9 @@ static struct sptm_memory sptm_context_memory(struct context *c)
         .aperture_va=p->ram_aperture_va,.aperture_size=p->alloc_high-p->mem_low,
         .refs=&c->references,.boot_ranges=p->slide.regions,.boot_count=p->slide.count,
         .shared_regions=&c->shared_regions,.retype_user_tpro=sptm_retype_user_tpro,
+#if SNAP_USER_JIT
+        .retype_user_jit=sptm_retype_user_jit,
+#endif
         .boot_aliases=c->slide.count ? c->slide.regions : p->slide.regions,
         .boot_alias_count=c->slide.count ? c->slide.count : p->slide.count,
         .sep_firmware_pa=p->sep_firmware_pa,.sep_firmware_size=p->sep_firmware_size,

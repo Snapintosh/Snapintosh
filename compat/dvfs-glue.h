@@ -20,11 +20,43 @@ static void dvfs_wr32(void *ctx,uint64_t pa,uint32_t value)
  * some sensor (docs/A16-THERMAL-GUARD-20261018.md, failure mode 3: most polls) still has a maximum over the
  * others, and the guard itself trips a sensor invalid for 1 s; so any poll with one valid reading counts, not
  * only the all-92 polls the guard calls ready (that would clamp the governors on most windows). */
-static int64_t dvfs_thermal(const struct context *c,int *ready)
+static int64_t dvfs_thermal(struct context *c,int *ready)
 {
+#if defined(SNAP_PLATFORM_SP11) && SNAP_PLATFORM_SP11
+    /* Read-only poll of the 50 verified Hamoa TSENS0..3 TM sensors (compat/hamoa-thermal.c:
+     * TM_BASE=0x0c271000 + inst*0x1000, +0xa0 + 4*s, bit 21 VALID, [11:0] signed deci-C).
+     * Emergency ceiling at 88 C requests an immediate thermal early stop; zero valid readings
+     * sets ready=0 so the governor clamps all 3 clusters to the 806 MHz floor. */
+    static const uint8_t nsens[4]={13u,11u,11u,15u};
+    int64_t best=INT64_MIN;
+    unsigned valid=0;
+    for (unsigned inst=0;inst<4;inst++) {
+        uint64_t base=UINT64_C(0x0c271000)+inst*UINT64_C(0x1000)+UINT64_C(0xa0);
+        for (unsigned s=0;s<nsens[inst];s++) {
+            uint32_t w=*(const volatile uint32_t *)(uintptr_t)(base+4u*s);
+            if (!(w&(1u<<21))) continue;
+            int32_t code=(int32_t)(w&0xfffu);
+            if (code&0x800) code-=4096;
+            int64_t mc=(int64_t)code*100;
+            if (mc<-40000 || mc>120000) continue;
+            valid++;
+            if (mc>best) best=mc;
+        }
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    if (valid && best>=88000) {
+        uint64_t now;
+        __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(now) :: "memory");
+        early_stop_request(&c->early_stop,EARLY_STOP_SOURCE_THERMAL,1,UINT64_C(0x0c271000),
+                           0,0,now,c->params->clock_host_hz,0,0,0);
+    }
+    *ready=valid!=0 && best<88000;
+    return best;
+#else
     const struct a16_thermal_state *t=c->thermal;
     *ready=t && !t->reason && t->polls && t->current_mc!=INT64_MIN;
     return t ? t->current_mc : INT64_MIN;
+#endif
 }
 #endif
 #if SNAP_CPU_DVFS
@@ -36,7 +68,7 @@ static void cpu_dvfs_affinity(const struct context *c,uint64_t aff[CPU_DVFS_SLOT
     __asm__ volatile("mrs %0, mpidr_el1":"=r"(mpidr));
     for (unsigned n=0;n<CPU_DVFS_SLOTS;n++) aff[n]=~UINT64_C(0);
     if (!h) { aff[0]=mpidr&UINT64_C(0xff00ffffff); return; }
-    for (unsigned n=0;n<CPU_DVFS_SLOTS && n<6;n++) if (h->mask&(1U<<n)) aff[n]=h->affinity[n];
+    for (unsigned n=0;n<CPU_DVFS_SLOTS && n<GUEST_CPU_COUNT;n++) if (h->mask&(1U<<n)) aff[n]=h->affinity[n];
     if (!(h->mask&1U)) aff[0]=h->boot_affinity;   /* vCPU 0 on q1n1's CPU unless relocated (bit 0) */
 }
 #endif
@@ -68,6 +100,22 @@ static int gpu_dvfs_in_flight(const struct context *c)
  * with the hotspot on a vCPU-cluster core (68-73 C) and every other sensor at or below 65.4 C. INT64_MIN: none. */
 static int64_t gpu_dvfs_die_mc(const struct context *c)
 {
+#if defined(SNAP_PLATFORM_SP11) && SNAP_PLATFORM_SP11
+    /* Hamoa TSENS3 (0x0c2740a0, 15 sensors) covers the GPU and non-CPU SoC die. */
+    (void)c;
+    int64_t best=INT64_MIN;
+    const uint64_t base=UINT64_C(0x0c2740a0);
+    for (unsigned s=0;s<15u;s++) {
+        uint32_t w=*(const volatile uint32_t *)(uintptr_t)(base+4u*s);
+        if (!(w&(1u<<21))) continue;
+        int32_t code=(int32_t)(w&0xfffu);
+        if (code&0x800) code-=4096;
+        int64_t mc=(int64_t)code*100;
+        if (mc>=-40000 && mc<=120000 && mc>best) best=mc;
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    return best;
+#else
     const struct a16_thermal_state *t=c->thermal;
     int64_t best=INT64_MIN;
     if (!t || t->reason || !t->polls) return best;
@@ -81,6 +129,7 @@ static int64_t gpu_dvfs_die_mc(const struct context *c)
         }
     }
     return best;
+#endif
 }
 /* G18: the HVC path, just before an IB's or a START's doorbell (no flight active, the service lock held). */
 static void dvfs_gpu_kick(struct context *c)
@@ -141,7 +190,12 @@ static void dvfs_tick(struct context *c,uint64_t physical)
     if (!u->magic) {
         uint64_t aff[CPU_DVFS_SLOTS];
         cpu_dvfs_affinity(c,aff);
-        cpu_dvfs_start(u,&ops,c->params->clock_host_hz,aff,c->thermal!=0,physical);
+#if defined(SNAP_PLATFORM_SP11) && SNAP_PLATFORM_SP11
+        int has_thermal=ready;
+#else
+        int has_thermal=c->thermal!=0;
+#endif
+        cpu_dvfs_start(u,&ops,c->params->clock_host_hz,aff,has_thermal,physical);
     }
     const volatile uint32_t *wfi[CPU_DVFS_SLOTS];
     for (unsigned n=0;n<CPU_DVFS_SLOTS;n++) wfi[n]=n<GUEST_CPU_COUNT?c->perf.fast[n].wfi:0;
@@ -152,8 +206,14 @@ static void dvfs_tick(struct context *c,uint64_t physical)
     const struct gpu_dvfs_load load=gpu_dvfs_load_of(c);
     const struct gpu_dvfs_io io={c,dvfs_rd32,dvfs_wr32,dvfs_clean,dvfs_now,c->params->clock_host_hz};
     if (!g->magic && c->params->gpu.flags && (c->gpu.status&ADRENO_S_ADOPTED) &&
-        !(c->gpu.status&ADRENO_S_QUIESCED))   /* O4: the start reads the table size q1n1 sent (host record) */
-        gpu_dvfs_start(g,c->params->clock_host_hz,c->params->gpu.arena_base,c->thermal!=0,physical,&load,&io);
+        !(c->gpu.status&ADRENO_S_QUIESCED)) {   /* O4: the start reads the table size q1n1 sent (host record) */
+#if defined(SNAP_PLATFORM_SP11) && SNAP_PLATFORM_SP11
+        int gpu_has_thermal=ready;
+#else
+        int gpu_has_thermal=c->thermal!=0;
+#endif
+        gpu_dvfs_start(g,c->params->clock_host_hz,c->params->gpu.arena_base,gpu_has_thermal,physical,&load,&io);
+    }
     if (g->magic) {
         const struct gpu_dvfs_thermal th={mc,gpu_dvfs_die_mc(c),ready};
         (void)gpu_dvfs_tick(g,&io,physical,&th,&load);

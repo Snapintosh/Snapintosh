@@ -84,6 +84,13 @@ PINS = {
         sites=2,
         closure_sha256='4af4e969e934147f7538e7e4979f64b9710521b348c1f9f02ea6954908c9c014',
     ),
+    '425443373a0fd1a7f5cac5a772aa18e43f40e6f71fe0f21cf8a468b33180983f': dict(
+        function=18446741874885735784,
+        string_refs=(804, 844),
+        calls=12,
+        sites=2,
+        closure_sha256='3366239c1a21c916f79f2b0d74db98a7b170b67e504b6edfba837d5f0d5b9dcc',
+    ),
 }
 
 

@@ -58,8 +58,9 @@ static int monitor_call_impl(struct context *c, uint64_t *frame, uint64_t *elr)
     uint32_t endpoint = (uint32_t)x16;
     if(!sptm_panic_dispatch(&c->panic_state,(unsigned)vcpu_of(c)->slot,x16)
 #if SNAP_PANIC_SERVE
-       && !(c->panic_state.triggered==1 && c->panic_state.phase==1 && c->panic_state.owner<6 &&
-            vcpu_of(c)->slot<6)
+       && !(c->panic_state.triggered==1 && c->panic_state.phase==1 &&
+            c->panic_state.owner<GUEST_CPU_COUNT &&
+            vcpu_of(c)->slot<GUEST_CPU_COUNT)
 #endif
        ) {
         record(c,EV_PANIC_STATE_FAILED,*elr,x16,c->panic_state.owner,vcpu_of(c)->slot);

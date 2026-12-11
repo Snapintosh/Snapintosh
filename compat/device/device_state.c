@@ -191,9 +191,55 @@ enum device_result device_model_access_state(const struct device_model *model,
         return soc_perf_access(model,state,offset,width,write,value);
     if (model->kind == DEVICE_PMGR_ACTIVE_BOOT_V1)
         return pmgr_boot_access(model,state,offset,width,write,value,0);
+#if defined(SNAP_T6041) && SNAP_T6041
+    if (model->kind == DEVICE_PMGR_T6041_PS_V1) {
+        if (!state) return DEVICE_BAD_CONFIG;
+        if (width!=4 || (offset&3)) return DEVICE_BAD_WIDTH;
+        /* Only admit 4-byte aligned PS offsets within config[1] (max PS offset)
+         * or fail closed so unmodeled non-PS registers report EV_MMIO_STOP. */
+        uint64_t ps_limit = model->config[1] ? model->config[1] : model->span;
+        if (offset >= ps_limit) return DEVICE_UNKNOWN_REGISTER;
+        uint32_t off32 = (uint32_t)offset;
+        unsigned idx = state->t6041_ps.count;
+        for (unsigned i = 0; i < state->t6041_ps.count; i++) {
+            if (state->t6041_ps.off[i] == off32) { idx = i; break; }
+        }
+        if (write) {
+            uint32_t v = (uint32_t)*value;
+            uint32_t req = v & 0xfu;
+            uint32_t next = (v & 0x100f0000u) | (req << 4) | req;
+            if (idx == state->t6041_ps.count) {
+                if (idx >= 270u) return DEVICE_BAD_VALUE;
+                state->t6041_ps.off[idx] = off32;
+                state->t6041_ps.count++;
+            }
+            state->t6041_ps.val[idx] = next;
+        } else if (idx < state->t6041_ps.count) {
+            *value = state->t6041_ps.val[idx];
+        } else {
+            /* Group 0 offsets 0x08..0x78 are unstarted secondary CPUs (actual=0);
+             * CPU0 (0x00), ECPM/PCPM0/PCPM1 (0x80..0x90) and SOC devices start active (0xf0). */
+            *value = (model->config[0] == 0 && off32 >= 0x8u && off32 <= 0x78u && !(off32 & 7u)) ? 0u : 0xf0u;
+        }
+        return DEVICE_OK;
+    }
+#endif
     if (model->kind == DEVICE_PMGR_CPU_CLUSTER_ACTIVE_V1) {
         if (!state) return DEVICE_BAD_CONFIG;
         if (width!=4 || (offset&3)) return DEVICE_BAD_WIDTH;
+#if defined(SNAP_T6041) && SNAP_T6041
+        if (offset<=0x10) {
+            if (write) return *value==15 ? DEVICE_OK : DEVICE_BAD_VALUE;
+            *value=15;
+            return DEVICE_OK;
+        }
+        if (offset==0x3fc) {
+            if (write) state->pmgr_soc_gate[0]=(uint32_t)*value;
+            else *value=state->pmgr_soc_gate[0];
+            return DEVICE_OK;
+        }
+        return DEVICE_UNKNOWN_REGISTER;
+#endif
         if (offset==8 && model->config[0]) {
             /* Resource admission lives in the registry path. */
             if (state->pmgr_ave_cluster!=0 && state->pmgr_ave_cluster!=15) return DEVICE_BAD_VALUE;
@@ -223,11 +269,21 @@ enum device_result device_model_access_state(const struct device_model *model,
         if ((offset==0x5c18 || offset==0x5c1c) && !write) {
             *value=state->pmc_dvmr.venc_cluster;return DEVICE_OK;
         }
-        if (offset==0x5c18 && write)
+        if (offset==0x5c18 && write) {
+#if defined(SNAP_T6041) && SNAP_T6041
+            state->pmc_dvmr.venc_cluster=(uint32_t)*value;
+            return DEVICE_OK;
+#else
             return *value==state->pmc_dvmr.venc_cluster ? DEVICE_OK : DEVICE_BAD_VALUE;
+#endif
+        }
         if (offset==0) {
             if (write) {
+#if defined(SNAP_T6041) && SNAP_T6041
+                if (*value & ~0xffUL) return DEVICE_BAD_VALUE;
+#else
                 if (*value & ~3UL) return DEVICE_BAD_VALUE;
+#endif
                 /* Both declared display agents are local configuration:
                  * acceptance commits the enable set synchronously. There
                  * is no pending voltage/frequency operation to acknowledge. */
@@ -242,7 +298,12 @@ enum device_result device_model_access_state(const struct device_model *model,
         }
         if (offset==0x5c14 && write) {
             unsigned enabled=state->pmc_dvmr.enabled;
+#if defined(SNAP_T6041) && SNAP_T6041
+            unsigned count=0;
+            for (unsigned b=0; b<8; b++) count += (enabled >> b) & 1u;
+#else
             unsigned count=(enabled&1)+((enabled>>1)&1);
+#endif
             if (*value!=count) return DEVICE_BAD_VALUE;
             state->pmc_dvmr.count=count;
             state->pmc_dvmr.count_valid=1;
@@ -271,6 +332,9 @@ enum device_result device_model_access_state(const struct device_model *model,
         else if (offset==0x28) { index=5;mask=0x3f; }
         else if (offset==0x20) { index=6;mask=7; }
         else return DEVICE_UNKNOWN_REGISTER;
+#if defined(SNAP_T6041) && SNAP_T6041
+        mask = 0xff;
+#endif
         /* PMP/CLPC/GFX/AP have declared interfaces on DCS/SOC/DISP/AVE.
          * Enabling an interface does not synthesize votes or completion.
          * RMBS enable/keep-alive occupies bits 1/0. Six boost agents and
@@ -337,6 +401,11 @@ enum device_result device_model_access_state(const struct device_model *model,
         if (!state) return DEVICE_BAD_CONFIG;
         if (width!=4 || (offset&3)) return DEVICE_BAD_WIDTH;
         if (offset) return DEVICE_UNKNOWN_REGISTER;
+#if defined(SNAP_T6041) && SNAP_T6041
+        if (write) state->pmgr_llt_limit=(uint32_t)*value;
+        else *value=state->pmgr_llt_limit;
+        return DEVICE_OK;
+#endif
         /* T8140 enableLltLimit reads SOC misc +0x10000, changes bit 0,
          * and writes the same word. This backend has no limiter: only
          * its disabled configuration can be read or written. */
@@ -347,6 +416,24 @@ enum device_result device_model_access_state(const struct device_model *model,
     if (model->kind == DEVICE_PMGR_SOC_GATE_POLICY_V1) {
         if (!state) return DEVICE_BAD_CONFIG;
         if (width!=4 || (offset&3)) return DEVICE_BAD_WIDTH;
+#if defined(SNAP_T6041) && SNAP_T6041
+        uint32_t off32 = (uint32_t)offset;
+        unsigned idx = state->t6041_ps.count;
+        for (unsigned i = 0; i < state->t6041_ps.count; i++) {
+            if (state->t6041_ps.off[i] == off32) { idx = i; break; }
+        }
+        if (write) {
+            if (idx == state->t6041_ps.count) {
+                if (idx >= 270u) return DEVICE_BAD_VALUE;
+                state->t6041_ps.off[idx] = off32;
+                state->t6041_ps.count++;
+            }
+            state->t6041_ps.val[idx] = (uint32_t)*value;
+        } else {
+            *value = (idx < state->t6041_ps.count) ? state->t6041_ps.val[idx] : 0;
+        }
+        return DEVICE_OK;
+#endif
         unsigned index;
         if (offset==0) index=0;
         else if (offset==0x40) index=1;
@@ -431,6 +518,14 @@ enum device_result device_model_access_state(const struct device_model *model,
             *value=UINT32_C(0x10000000);
             return DEVICE_OK;
         }
+#if defined(SNAP_T6041) && SNAP_T6041
+        /* T6041 AON fuse bank (pmgr reg[46], 0x508374000): silicon-type word
+         * sits at +0xc0c (+0x400 above T8140's +0x80c); remaining 4-byte
+         * characterization/binning fuses are read-only 0 on virtual hardware. */
+        if (write) return DEVICE_READ_ONLY;
+        *value = (offset == 0xc0c) ? UINT32_C(0x10000000) : 0;
+        return DEVICE_OK;
+#endif
         /* Stock T8140 PMGR reports these ten characterization words; its
          * rail-IDS getter extracts fields from 0x114 and 0x124. This virtual
          * platform has no calibrated leakage or physical voltage backend.
@@ -450,7 +545,7 @@ enum device_result device_model_access_state(const struct device_model *model,
          * backed active ANE state, index one. CLPC treats index zero as
          * inactive. Cluster 0 has no FANE index word.
          * Control writes and other performance-state entries stay trapped. */
-        if (offset!=0x48 && !(model->config[0]==1 && offset==0x50))
+        if (offset!=0x48 && !(model->config[0]>=1 && offset==0x50))
             return DEVICE_UNKNOWN_REGISTER;
         if (write) return DEVICE_READ_ONLY;
         *value=offset==0x50 ? (1UL<<29)|(1UL<<34)|(1UL<<39) : 0;

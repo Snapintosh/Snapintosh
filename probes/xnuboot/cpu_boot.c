@@ -24,22 +24,23 @@ static int secondary_prepare_records(struct context *c)
     __asm__ volatile("mrs %0, tcr_el2":"=r"(regime[1]));
     __asm__ volatile("mrs %0, ttbr0_el2":"=r"(regime[2]));
     __asm__ volatile("mrs %0, mair_el2":"=r"(regime[3]));
+    const uint64_t all_sec = ((UINT64_C(1) << GUEST_CPU_COUNT) - 1) & ~UINT64_C(1);
 #if SNAP_BOOT_RELOCATE
     /* Bit 0: vCPU 0 on affinity[0], with an EL2 stack of its own. */
     uint64_t relocate=h->mask&BOOT_RELOCATE_MASK ? GUEST_RUNTIME_STACK : 0;
     if (h->magic!=SECONDARY_MAGIC || h->size!=sizeof(*h) ||
         (mpidr&UINT64_C(0xff00ffffff))!=h->boot_affinity ||
-        !h->mask || h->mask&~UINT64_C(0x3f) ||
+        !h->mask || h->mask&~(all_sec|1) ||
         !boot_relocate_layout_valid(h->boot_affinity,h->mask,h->affinity,h->redistributor) ||
-        c->work_end-c->next_table<6*4096+relocate) return 0;
+        c->work_end-c->next_table<GUEST_CPU_COUNT*4096+relocate) return 0;
 #else
     if (h->magic!=SECONDARY_MAGIC || h->size!=sizeof(*h) ||
         (mpidr&UINT64_C(0xff00ffffff))!=h->boot_affinity ||
-        !h->mask || h->mask&~UINT64_C(0x3e) ||
-        c->work_end-c->next_table<6*4096) return 0;
+        !h->mask || h->mask&~all_sec ||
+        c->work_end-c->next_table<GUEST_CPU_COUNT*4096) return 0;
 #endif
     for (unsigned i=0;i<4;i++) if (regime[i]!=h->regime[i]) return 0;
-    for (unsigned i=1;i<6;i++) if (h->mask&(1U<<i)) {
+    for (unsigned i=1;i<GUEST_CPU_COUNT;i++) if (h->mask&(1U<<i)) {
         uint64_t r=h->redistributor[i];
         if (h->affinity[i]&~UINT64_C(0xff00ffffff) || h->affinity[i]==h->boot_affinity ||
             r<0x17080000 || r>=0x17500000 || (r-0x17080000)%0x40000) return 0;
@@ -47,7 +48,7 @@ static int secondary_prepare_records(struct context *c)
             (h->affinity[i]==h->affinity[j] || r==h->redistributor[j])) return 0;
     }
     c->secondary_base=c->next_table;
-    c->next_table+=6*4096;
+    c->next_table+=GUEST_CPU_COUNT*4096;
     for (uint64_t p=c->secondary_base;p<c->next_table;p+=8) *(uint64_t *)p=0;
 #if SNAP_BOOT_RELOCATE
     if (relocate) {
@@ -64,7 +65,7 @@ static int secondary_prepare_records(struct context *c)
         r->armed=1;
     }
 #endif
-    for (unsigned i=1;i<6;i++) if (h->mask&(1U<<i)) {
+    for (unsigned i=1;i<GUEST_CPU_COUNT;i++) if (h->mask&(1U<<i)) {
         struct secondary *s=secondary_of(c,i);
         for (unsigned j=0;j<4;j++) s->regime[j]=regime[j];
         s->cpu=(uint64_t)&c->vcpus[i];s->stack=c->vcpus[i].el2_sp;
@@ -124,7 +125,7 @@ static void secondary_run(struct secondary *s)
 void xnuboot_secondary_stop(void)
 {
     struct context *c=context_of();struct vcpu *v=vcpu_of(c);
-    if (!v->slot || v->slot>=6 || !c->secondary_base)
+    if (!v->slot || v->slot>=GUEST_CPU_COUNT || !c->secondary_base)
         for (;;) __asm__ volatile("yield":::"memory");
     struct secondary *s=secondary_of(c,(unsigned)v->slot);
     watchdog_off(c);
@@ -389,7 +390,7 @@ static void boot_relocation_settle(struct context *c)
 static int secondary_launch(struct context *c,unsigned slot,uint64_t pc)
 {
     unsigned caller=(unsigned)vcpu_of(c)->slot;
-    if (!c->host_cpus || !c->secondary_base || !slot || slot>=6 ||
+    if (!c->host_cpus || !c->secondary_base || !slot || slot>=GUEST_CPU_COUNT ||
         !(c->host_cpus->mask&(1U<<slot)) || !(c->cpus.registered&(1U<<slot))) return 0;
     struct secondary *s=secondary_of(c,slot);
 #if defined(SNAP_SP11_PARK_CLUSTER1) && SNAP_SP11_PARK_CLUSTER1
@@ -455,7 +456,7 @@ static int secondary_collect(struct context *c)
         if(now-started>=hz)goto quarantine;
         int thermal_failed=c->thermal && (c->thermal->read_inflight ||
             a16_thermal_poll(c->thermal,&retirement_stop,now,hz,&thermal_io));
-        for (unsigned i=1;i<6;i++) {
+        for (unsigned i=1;i<GUEST_CPU_COUNT;i++) {
             uint64_t state=(guest_service_lifecycle(&c->services)>>(i*3))&7;
             if (state!=EXECUTOR_QUIESCED) continue;
             struct secondary *s=secondary_of(c,i);
@@ -495,7 +496,7 @@ quarantine:
 static int secondary_wait_entry(struct context *c)
 {
     if (!c->secondary_base || vcpu_of(c)->slot) return 0;
-    for (unsigned i=1;i<6;i++) {
+    for (unsigned i=1;i<GUEST_CPU_COUNT;i++) {
         if (!(c->host_cpus->mask&(1U<<i))) continue;
         struct secondary *s=secondary_of(c,i);
         if (s->on_result || __atomic_load_n(&s->phase,__ATOMIC_ACQUIRE)>=3) continue;

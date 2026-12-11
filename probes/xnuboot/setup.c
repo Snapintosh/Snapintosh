@@ -28,7 +28,7 @@ int xnuboot_setup(uint64_t work, uint64_t size, uint64_t params, uint64_t out,
     for (unsigned n = 0; n < GUEST_CPU_COUNT; n++) {
         c->vcpus[n].context = c;
         c->vcpus[n].slot = n;
-        c->vcpus[n].vmpidr = 0x80000000UL | (n < 4 ? n : 0x100+n-4);
+        c->vcpus[n].vmpidr = 0x80000000UL | (n < 4 ? n : n < 8 ? 0x100 + (n - 4) : 0x200 + (n - 8));
         sprr_root_reset(&c->user_roots.sprr[n],0);
         if(!sptm_root_note_loaded(&c->user_roots,c->root_loaded,n))return 1;
         pauth_user_init(&c->user_pauth[n]);

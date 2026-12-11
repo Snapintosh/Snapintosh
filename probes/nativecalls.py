@@ -14,6 +14,10 @@ HVC_FLAG = 1 << 62
 HVC_IMMEDIATE = 0x5350
 HVC_WORD = 0xd4000002 | HVC_IMMEDIATE << 5
 KERNEL_SHA256 = 'dc9019ae39187b36936c2c513b485e513f15cd966b5c887ac88ffd2925976c62'
+ADMITTED_KERNELS = frozenset((
+    KERNEL_SHA256,
+    '425443373a0fd1a7f5cac5a772aa18e43f40e6f71fe0f21cf8a468b33180983f',  # J616c 26A428 mac16j (t6041)
+))
 CALL_WORDS = (0x00201420, 0xd4e00000)
 WRITER_WORDS = (0xd5184000, 0xd5184020)
 
@@ -21,7 +25,8 @@ WRITER_WORDS = (0xd5184000, 0xd5184020)
 def contract(image, data, image_pa, *, hvc=False):
     if type(hvc) is not bool:
         raise ValueError('HVC admission must be an explicit boolean')
-    if hashlib.sha256(image.data).hexdigest() != KERNEL_SHA256 or len(data) != len(image.data):
+    kernel_sha = hashlib.sha256(image.data).hexdigest()
+    if kernel_sha not in ADMITTED_KERNELS or len(data) != len(image.data):
         raise ValueError('native calls require the unchanged J700 26A428 kernel')
     calls, writers = {}, {}
     for name, va, _, off, size in image.executable_segments:
@@ -49,7 +54,7 @@ def contract(image, data, image_pa, *, hvc=False):
         raise ValueError('native-call/writer closure differs from qualified firmware')
     if set(call_pages) & set(writer_pages):
         raise ValueError('native-call and exception-writer pages overlap')
-    return dict(kernel_sha256=KERNEL_SHA256, mode='hvc' if hvc else 'private',
+    return dict(kernel_sha256=kernel_sha, mode='hvc' if hvc else 'private',
                 loaded_data_sha256=hashlib.sha256(data).hexdigest(),
                 hvc_immediate=HVC_IMMEDIATE if hvc else None,
                 hvc_word=HVC_WORD if hvc else None,

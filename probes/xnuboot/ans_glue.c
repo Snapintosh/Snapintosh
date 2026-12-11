@@ -179,7 +179,11 @@ static enum device_result ans_route(struct context *c)
     ans_levels(s,level);
     for (unsigned i=0;i<p->model_count;i++)
         if (p->models[i].kind==DEVICE_AIC3_FLAT_V1) {
+#if defined(SNAP_T6041) && SNAP_T6041
+            static const uint16_t irq[3]={0x5fa, 0x5fd, 0xa17};
+#else
             static const uint16_t irq[3]={1007,1010,1039};
+#endif
             for (unsigned n=0;n<3;n++)
                 if (device_irq_set_level(&p->models[i],&c->model_state[i],irq[n],level[n])!=DEVICE_OK)
                     return DEVICE_BAD_CONFIG;

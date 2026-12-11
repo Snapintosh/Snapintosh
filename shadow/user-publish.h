@@ -5,7 +5,11 @@
 
 /* SPRR_VIEW_TABLES: one user view's copies at most (sprr-view.h). */
 #if SNAP_VIEW_RECLAIM
+#if defined(SNAP_T6041) && SNAP_T6041
+#define USER_PUBLISH_MAX 512u
+#else
 #define USER_PUBLISH_MAX 256u
+#endif
 #else
 #define USER_PUBLISH_MAX 128u
 #endif

@@ -14,14 +14,18 @@ int guest_cpu_root_busy(const struct guest_cpu_address_space spaces[GUEST_CPU_CO
 
 static int valid(const struct guest_cpu_registry *cpus)
 {
-    return cpus && !(cpus->registered & ~UINT64_C(0x3f)) &&
+    const uint64_t all = (UINT64_C(1) << GUEST_CPU_COUNT) - 1;
+    return cpus && !(cpus->registered & ~all) &&
            cpus->active_slot < GUEST_CPU_COUNT && !cpus->reserved;
 }
 static uint64_t count(uint64_t value) { return value == UINT64_MAX ? value : value+1; }
 static int affinity_slot(uint64_t affinity)
 {
     if (affinity < 4) return (int)affinity;
-    if (affinity >= 0x100 && affinity < 0x102) return (int)(affinity-0x100+4);
+    if (affinity >= 0x100 && affinity < 0x104 && (affinity - 0x100 + 4) < GUEST_CPU_COUNT)
+        return (int)(affinity - 0x100 + 4);
+    if (affinity >= 0x200 && affinity < 0x204 && (affinity - 0x200 + 8) < GUEST_CPU_COUNT)
+        return (int)(affinity - 0x200 + 8);
     return -1;
 }
 

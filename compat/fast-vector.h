@@ -117,6 +117,12 @@ struct fast_cross_el1 { uint64_t esr,far,elr,spsr,sctlr; };
 #define FAST_EL0_ERET 0xd69f03e0u                    /* the return user_sysreg_access checks */
 #define FAST_EL0_CLOCK_WORD 0xd53cfac0u   /* MRS Xt, S3_4_C15_C10_6: guest_clock_user_read's word */
 #define FAST_EL0_UPERM_WORD 0xd53ef1a0u   /* MRS Xt, S3_6_C15_C1_5: sprr_user_read's word */
+#ifndef SNAP_FAST_EL0_UPERM_WRITE
+#define SNAP_FAST_EL0_UPERM_WRITE 0
+#endif
+#if SNAP_FAST_EL0_UPERM_WRITE
+#define FAST_EL0_UPERM_WRITE_WORD 0xd51ef1a0u  /* MSR S3_6_C15_C1_5, Xt: sprr_user_write's word */
+#endif
 /* fast_el0_sysreg's outcome; the per-CPU counters are indexed by outcome-1. */
 enum fast_el0_result {
     FAST_EL0_NONE,     /* not an EL0 EC 0 entry at 0x400: not this class */
@@ -153,6 +159,12 @@ struct fast_el0_hw {
     const struct clock_backend *clock;   /* the vCPU's counter backend */
     /* user_sysreg_access's user_clock/user_sprr record, after the emulation. */
     void (*note)(void *ctx,unsigned kind,uint64_t pc,uint32_t word,uint64_t saved,uint64_t root);
+#if SNAP_FAST_EL0_UPERM_WRITE
+    /* Optional lock-free EL0 MSR SPRR_UPERM (native variant switch on this
+     * CPU only). Must return 0 with no state modified whenever a locked proof,
+     * audit sample, or error path is needed. */
+    int (*write_uperm)(void *ctx,uint32_t word,uint64_t *regs,uint64_t pc,uint64_t saved,uint64_t root);
+#endif
 };
 struct fast_el0_vcpu {
     struct guest_clock *clock;
@@ -187,6 +199,28 @@ static inline unsigned fast_el0_sysreg(const struct fast_el0_hw *hw,const struct
        hw->fetch(hw->ctx,pc,&a)) {
 #endif
         result=fast_el0_word_kind(a.word);
+#if SNAP_FAST_EL0_UPERM_WRITE
+        if(result==FAST_EL0_WORD && (a.word&~31u)==FAST_EL0_UPERM_WRITE_WORD && hw->write_uperm) {
+            int same=1;
+#if FAST_CROSS_EL0_MEMO
+            if(fetched!=FAST_EL0_FETCH_PROVEN)
+#endif
+            same=hw->fetch(hw->ctx,pc,&b) && a.source==b.source && a.hardware==b.hardware &&
+                 a.pa==b.pa && a.root==b.root && a.word==b.word;
+            if(!same) {
+                v->outcomes[FAST_EL0_GUARD-1]++;
+                return FAST_EL0_GUARD;
+            }
+            if(hw->write_uperm(hw->ctx,a.word,v->regs,pc,saved,a.root)) {
+                v->outcomes[FAST_EL0_UPERM-1]++;
+                *elr=pc+4;
+                v->spsr_el2[0]=translated;
+                return FAST_EL0_UPERM;
+            }
+            v->outcomes[FAST_EL0_GUARD-1]++;
+            return FAST_EL0_GUARD;
+        }
+#endif
         if(result==FAST_EL0_CLOCK ?
                !v->clock || !hw->clock || !hw->clock->counter || !(v->clock->cntkctl&2) :
            result==FAST_EL0_UPERM ? !sprr_fixed_state_valid(v->sprr) : 0)

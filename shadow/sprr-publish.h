@@ -1,8 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 #pragma once
 #include "sprr-view.h"
+#if defined(SNAP_T6041) && SNAP_T6041 && SNAP_VIEW_RECLAIM
+_Static_assert(SPRR_VIEW_TABLES==512 && SPRR_VIEW_CPUS==GUEST_CPU_COUNT,"publication bitmap ABI");
+#else
 _Static_assert((SPRR_VIEW_TABLES==128 || (SNAP_VIEW_RECLAIM && SPRR_VIEW_TABLES==256)) &&
-               SPRR_VIEW_CPUS==6,"publication bitmap ABI");
+               SPRR_VIEW_CPUS==GUEST_CPU_COUNT,"publication bitmap ABI");
+#endif
 
 /* Publication bookkeeping only: never skips descriptor validation or TLBI.
  * Caller holds the service lock, reports every changed private-copy store,

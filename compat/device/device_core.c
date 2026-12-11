@@ -49,25 +49,55 @@ static int valid(const struct device_model *d)
     } else if (d->kind == DEVICE_PMGR_AON_FUSES_V1) {
         if (d->config[0] || d->span!=0x4000) return 0;
     } else if (d->kind == DEVICE_PMGR_CPU_PERF_BOOT_V1) {
+#if defined(SNAP_T6041) && SNAP_T6041
+        if (d->config[0]>2 || d->span!=0x1000) return 0;
+#else
         if (d->config[0]>1 || d->span!=0x1000) return 0;
+#endif
     } else if (d->kind == DEVICE_PMGR_DVMR_WEIGHTS_V1) {
+#if defined(SNAP_T6041) && SNAP_T6041
+        if (d->config[0]>2 || d->span!=0x1000) return 0;
+#else
         if (d->config[0]>1 || d->span!=0x1000) return 0;
+#endif
     } else if (d->kind == DEVICE_PMGR_AON_COUNTER_CONFIG_V1) {
         if ((d->config[0]!=6 && d->config[0]!=7) || d->span!=0x1000) return 0;
     } else if (d->kind == DEVICE_PMGR_SOC_PERF_RESTORE_V1) {
         if (d->config[0]>5 || d->span!=(d->config[0]==0 ? 0x2000UL :
                 d->config[0]==1 ? 0x3000UL : 0x1000UL)) return 0;
     } else if (d->kind == DEVICE_PMGR_ACC_PERF_RESTORE_V1) {
+#if defined(SNAP_T6041) && SNAP_T6041
+        if (d->config[0]>2 || d->span!=0x2000) return 0;
+#else
         if (d->config[0]>1 || d->span!=0x2000) return 0;
+#endif
     } else if (d->kind == DEVICE_PMGR_ACC_BOOT_POLICY_V1) {
+#if defined(SNAP_T6041) && SNAP_T6041
+        if (d->config[0]>2 || d->span!=0x1000) return 0;
+#else
         if (d->config[0]>1 || d->span!=0x1000) return 0;
+#endif
     } else if (d->kind == DEVICE_PMGR_LLT_DISABLED_V1) {
+#if defined(SNAP_T6041) && SNAP_T6041
+        if ((d->base!=0x300740000 && d->base!=0x502920000) || d->span!=0x1000 || d->config[0]) return 0;
+#else
         if (d->base!=0x300740000 || d->span!=0x1000 || d->config[0]) return 0;
+#endif
     } else if (d->kind == DEVICE_CORESIGHT_LOCK_V1) {
         uint64_t cpu=d->config[0];
+#if defined(SNAP_T6041) && SNAP_T6041
+        if (cpu>=GUEST_CPU_COUNT || d->span!=0x1000 || d->base !=
+            0x210010000UL + (cpu/4)*0x1000000UL + (cpu%4)*0x100000UL) return 0;
+#else
         if (cpu>5 || d->span!=0x1000 || d->base !=
             (cpu<4 ? 0x210010000UL+cpu*0x100000 :
                      0x211010000UL+(cpu-4)*0x100000)) return 0;
+#endif
+#if defined(SNAP_T6041) && SNAP_T6041
+    } else if (d->kind == DEVICE_PMGR_T6041_PS_V1) {
+        return d->config[0] <= 3 && d->span <= 0x200000UL &&
+            !d->config[2] && !d->config[3] && !d->config[4];
+#endif
     } else if (d->kind == DEVICE_QSPI_BOOT_V1) {
         if (d->span!=0x5000 || d->config[0]) return 0;
     } else if (d->kind == DEVICE_DWI_STARTUP_V1) {
@@ -77,10 +107,19 @@ static int valid(const struct device_model *d)
             d->config[0]==2 && d->config[1]==6 && d->config[2]==1110 &&
             !d->config[3] && !d->config[4];
     } else if (d->kind == DEVICE_SEP_ASC_MAILBOX_V1) {
+#if defined(SNAP_T6041) && SNAP_T6041
+        int ok_sep = (d->base==0x282600000UL && d->config[2]==(d->config[1] ? 346 : 0) &&
+                      d->config[3]==(d->config[1] ? 343 : 0)) ||
+                     (d->base==0x406600000UL && d->config[2]==(d->config[1] ? 669 : 0) &&
+                      d->config[3]==(d->config[1] ? 666 : 0));
+        return ok_sep && d->span==0x9000 && d->config[0]==DEVICE_SEP_ASC_MESSAGES &&
+            d->config[1]<=1 &&
+#else
         return d->base==0x282600000UL && d->span==0x9000 &&
             d->config[0]==DEVICE_SEP_ASC_MESSAGES &&
             d->config[1]<=1 && d->config[2]==(d->config[1] ? 346 : 0) &&
             d->config[3]==(d->config[1] ? 343 : 0) &&
+#endif
             (!d->config[4] || (d->config[1] &&
                 (d->config[4]==1 || d->config[4]==3 || d->config[4]==7 ||
                  d->config[4]==11 || d->config[4]==15 ||
@@ -108,8 +147,14 @@ static int valid(const struct device_model *d)
             (d->config[1]==44 || (d->config[1]==DEVICE_DART_SIO_BOOT_V1 &&
                 d->config[0]==16 && d->span==0x20000 && d->config[4] &&
                 !(d->config[4]&(d->config[4]-1))) ||
-             (d->config[1]==DEVICE_DART_SEP_BOOT_V1 && d->base==0x280b80000UL &&
-                d->span==0x20000 && d->config[0]==3 && d->config[2]==353 &&
+             (d->config[1]==DEVICE_DART_SEP_BOOT_V1 &&
+#if defined(SNAP_T6041) && SNAP_T6041
+                ((d->base==0x280b80000UL && d->config[2]==353) ||
+                 (d->base==0x404c80000UL && d->config[2]==676)) &&
+#else
+                d->base==0x280b80000UL && d->config[2]==353 &&
+#endif
+                d->span==0x20000 && d->config[0]==3 &&
                 d->config[4]==(1U<<20)) ||
              (d->config[1]==DEVICE_DART_ADRENO_BOOT_V1 && d->span==0x20000 &&
                 d->config[0]==16 && d->config[4]==(1UL<<31)) ||
@@ -125,8 +170,15 @@ static int valid(const struct device_model *d)
             d->config[1] <= d->config[0]-0x4000 && d->config[2] < AIC_MAX_IRQS &&
             (d->kind == DEVICE_SPMI_GEN3_EMPTY_V1 ?
              d->config[3] == DEVICE_SPMI_FIFO_MAX && d->config[4] == DEVICE_SPMI_FIFO_MAX :
+#if defined(SNAP_T6041) && SNAP_T6041
+             ((d->base == UINT64_C(0x308700000) && d->config[2] == 487) ||
+              (d->base == UINT64_C(0x509000000) && d->config[2] == 832)) &&
+             d->config[0] == 0x14000 &&
+#else
              d->base == UINT64_C(0x308700000) && d->config[0] == 0x14000 &&
-             d->config[1] == 0x4000 && d->config[2] == 487 && d->config[3] <= PMU_RTC_LIMIT_US &&
+             d->config[1] == 0x4000 && d->config[2] == 487 &&
+#endif
+             d->config[1] == 0x4000 && d->config[3] <= PMU_RTC_LIMIT_US &&
              d->config[4] == PMU_RTC_CONTRACT);
     } else if (d->kind == DEVICE_GPIO_QUIET_V1 || d->kind == DEVICE_GPIO_UART_RX_IDLE_V1 ||
                d->kind == DEVICE_GPIO_IDLE_INPUTS_V1 || d->kind == DEVICE_GPIO_IDLE_PADS_V2) {
@@ -169,8 +221,13 @@ static int valid(const struct device_model *d)
         return d->span==0x4000 && d->config[0]==5 && !d->config[1] &&
             !d->config[2] && !d->config[3] && !d->config[4];
     } else if (d->kind == DEVICE_AES_SOFTWARE_V1) {
+#if defined(SNAP_T6041) && SNAP_T6041
+        return d->span==0x4000 && d->config[0]==5 && d->config[1]==42 &&
+            (d->config[2]==1107 || d->config[2]==0x626) && d->config[3]==21 && d->config[4]==1;
+#else
         return d->span==0x4000 && d->config[0]==5 && d->config[1]==42 &&
             d->config[2]==1107 && d->config[3]==21 && d->config[4]==1;
+#endif
     } else if (d->kind == DEVICE_AES_NO_KEYS_V1) {
         /* config[4]: zero, or PMGR's BPR word, aligned, inside, never a key word. */
         if (d->config[4] && ((d->config[4] & 3) || d->config[4] > d->span-4)) return 0;
@@ -199,6 +256,22 @@ static int valid(const struct device_model *d)
             !d->config[4];
     } else if (d->kind == DEVICE_ANS_ASC_V1 || d->kind == DEVICE_ANS_NVME_V1) {
         int nvme=d->kind == DEVICE_ANS_NVME_V1;
+#if defined(SNAP_T6041) && SNAP_T6041
+        int base_ok = (d->base==(nvme ? 0x38dcc0000UL : 0x389600000UL)) ||
+                      (d->base==(nvme ? 0x40dcc0000UL : 0x409600000UL));
+        int irq_ok = nvme ? (d->config[2]==1039 || d->config[2]==0xa17) :
+                            ((d->config[1]==1010 && d->config[2]==1007) ||
+                             (d->config[1]==0x5fd && d->config[2]==0x5fa));
+        return base_ok &&
+            d->span==(nvme ? 0x60000UL : 0x9000UL) && d->config[0] &&
+            !(d->config[0]&0x3fff) && d->config[0] < (1UL<<36)-ANS_DISK_OFFSET-ANS_DISK_MAX &&
+            (nvme ? irq_ok &&
+                    (d->config[3]==ANS_WINDOW_MODE ?
+                     !(d->config[0]&0xfffff) && d->config[1]>=(1UL<<30) && !(d->config[1]&0xfffff) :
+                     !d->config[3] && d->config[1] && !(d->config[1]&0xfff) && d->config[1]<=ANS_DISK_MAX) :
+                    irq_ok && !d->config[3]) &&
+            !d->config[4];
+#else
         return d->base==(nvme ? 0x38dcc0000UL : 0x389600000UL) &&
             d->span==(nvme ? 0x60000UL : 0x9000UL) && d->config[0] &&
             !(d->config[0]&0x3fff) && d->config[0] < (1UL<<36)-ANS_DISK_OFFSET-ANS_DISK_MAX &&
@@ -208,6 +281,7 @@ static int valid(const struct device_model *d)
                      !d->config[3] && d->config[1] && !(d->config[1]&0xfff) && d->config[1]<=ANS_DISK_MAX) :
                     d->config[1]==1010 && d->config[2]==1007 && !d->config[3]) &&
             !d->config[4];
+#endif
     } else if (d->kind == DEVICE_AIC3_FLAT_V1) {
         /* Single virtual die; fixed capacity preserves the audited 0x4a00
          * bank stride. EVENT placement is published to the guest DT. */
@@ -295,7 +369,15 @@ int device_models_valid(const struct device_model *models, uint64_t count,
                 if (models[j].kind==DEVICE_PMGR_ACTIVE_BOOT_V1 && valid(&models[j]) &&
                     models[j].base==(models[j].config[0] ? 0x308280000UL : 0x300700000UL))
                     groups|=1U<<(unsigned)models[j].config[0];
+#if defined(SNAP_T6041) && SNAP_T6041
+            unsigned t6_groups=0;
+            for (uint64_t j=0;j<count;j++)
+                if (models[j].kind==DEVICE_PMGR_T6041_PS_V1 && valid(&models[j]))
+                    t6_groups|=1U<<(unsigned)models[j].config[0];
+            if (groups!=3 && t6_groups!=0xf) return 0;
+#else
             if (groups!=3) return 0;
+#endif
         }
         if (models[i].kind==DEVICE_ANS_ASC_V1 || models[i].kind==DEVICE_ANS_NVME_V1) {
             /* Exactly one pair, sharing one reservation that misses every
@@ -437,8 +519,12 @@ enum device_result device_model_start(const struct device_model *model,
     if (model->kind == DEVICE_PMGR_AP_WAKE_MASK_V1)
         for (unsigned i=0;i<8;i++)
             state->pmgr_wake_mask[i]=i==7 ? 0x1fffff : UINT32_MAX;
-    if (model->kind == DEVICE_PMGR_SOC_GATE_POLICY_V1)
+    if (model->kind == DEVICE_PMGR_SOC_GATE_POLICY_V1) {
         for (unsigned i=0;i<4;i++) state->pmgr_soc_gate[i]=0;
+#if defined(SNAP_T6041) && SNAP_T6041
+        state->t6041_ps.count=0;
+#endif
+    }
     if (model->kind == DEVICE_PMGR_CPU_CLUSTER_ACTIVE_V1 && model->config[0])
         state->pmgr_ave_cluster=15;
     if (model->kind == DEVICE_PMGR_SOC_DPE_POLICY_V1)
@@ -727,6 +813,35 @@ static enum device_result mcc_ptd_access(const struct device_model *model,
             else *value=ack ? state->pmp_active.ack : state->pmp_active.request;
             return DEVICE_OK;
         }
+#if defined(SNAP_T6041) && SNAP_T6041
+        /* T6041 PTD ranges (DeviceTree.j616cap iop-pmp-nub/ptd-range):
+         * 0xa SOC-DEV-PS-REQ (slots 0x1e0..0x1e7 -> 0x1e00..0x1e78, writes 0x10f00..0x10f38)
+         * 0xb SOC-DEV-PS-ACK (slots 0x1e8..0x1ef -> 0x1e80..0x1ef8) */
+        if (offset>=0x1e00 && offset<0x1f00) {
+            if (write) return DEVICE_READ_ONLY;
+            int ack = offset >= 0x1e80;
+            unsigned slot = (unsigned)((offset - (ack ? 0x1e80 : 0x1e00)) / 16);
+            if (slot >= 8) return DEVICE_UNKNOWN_REGISTER;
+            if (offset & 8) {
+                uint32_t bit = 1u << slot;
+                uint32_t *upd = ack ? &state->pmp_active.ack_updated : &state->pmp_active.request_updated;
+                *value = (*upd & bit) ? 2 : 0;
+                *upd &= ~bit;
+            } else {
+                *value = ack ? (slot == 0 ? (state->pmp_active.ack | state->ptd_request[0]) : state->ptd_request[slot])
+                             : state->ptd_request[slot];
+            }
+            return DEVICE_OK;
+        }
+        if (offset>=0x10f00 && offset<0x10f40) {
+            if (!write) return DEVICE_UNKNOWN_REGISTER;
+            unsigned slot = (unsigned)((offset - 0x10f00) / 8);
+            state->ptd_request[slot] = *value;
+            state->pmp_active.request_updated |= (1u << slot);
+            state->pmp_active.ack_updated |= (1u << slot);
+            return DEVICE_OK;
+        }
+#endif
         if (offset>=0x1b20 && offset<0x1b50) {
             /* PMP V2 energy nodes VDEC, SOC_AON, SOC_REST (entries 0x1b2..4,
              * from the PMP nub's energy-counter): _runEnergyModel reads each

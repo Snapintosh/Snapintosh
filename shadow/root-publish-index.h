@@ -26,12 +26,18 @@
 #define ROOT_INDEX_MAX 4096u
 /* Listed flushes sort their entries; longer lists take the bitmap scan. */
 #define ROOT_INDEX_SORT_MAX 64u
+#if defined(SNAP_T6041) && SNAP_T6041
+typedef uint32_t root_index_page_t;
+_Static_assert(ROOT_PUBLISH_PAGES<=UINT32_MAX,"index entries fit 32-bit page numbers");
+#else
+typedef uint16_t root_index_page_t;
 _Static_assert(ROOT_PUBLISH_PAGES<=65536u,"index entries are 16-bit page numbers");
+#endif
 struct root_publish_index {
     uint64_t count,overflow;
     uint64_t notes,appended,overflows,max_count;
     uint64_t flushes,listed,scanned,verified,mismatches,txn_flushes,txn_listed,txn_scanned;
-    uint16_t page[ROOT_INDEX_MAX];
+    root_index_page_t page[ROOT_INDEX_MAX];
 };
 
 static inline int root_index_bit(const struct root_publish_state *s,unsigned i)
@@ -49,7 +55,7 @@ static inline int root_index_note(struct root_publish_state *s,struct root_publi
     x->notes++;
     for(unsigned i=low;i<=high;i++) {
         if(root_index_bit(s,i))continue;
-        if(x->count<ROOT_INDEX_MAX) {x->page[x->count++]=(uint16_t)i;x->appended++;}
+        if(x->count<ROOT_INDEX_MAX) {x->page[x->count++]=(root_index_page_t)i;x->appended++;}
         else if(!x->overflow) {x->overflow=1;x->overflows++;}
     }
     if(x->count>x->max_count)x->max_count=x->count;
@@ -64,7 +70,7 @@ static inline unsigned root_index_sort(struct root_publish_index *x)
 {
     unsigned n=(unsigned)x->count;
     for(unsigned i=1;i<n;i++) {
-        uint16_t v=x->page[i];unsigned j=i;
+        root_index_page_t v=x->page[i];unsigned j=i;
         while(j && x->page[j-1]>v) {x->page[j]=x->page[j-1];j--;}
         x->page[j]=v;
     }

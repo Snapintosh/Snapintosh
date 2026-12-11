@@ -4,10 +4,24 @@
 /* struct context's pauth_bank (asserted in probes/xnuboot/context.c). With
  * SNAP_VIEW_RECLAIM, 65 struct sprr_views before it (kernel_views and the 64
  * define-free user_views) are 8,192 bytes wider each (sprr-view.h). */
+#ifndef PAUTH_BANK_CONTEXT
 #if SNAP_VIEW_RECLAIM
+#if defined(GUEST_CPU_COUNT) && GUEST_CPU_COUNT == 12
+#if defined(SNAP_T6041) && SNAP_T6041
+#define PAUTH_BANK_CONTEXT 5862592
+#else
+#define PAUTH_BANK_CONTEXT 3998912
+#endif
+#else
 #define PAUTH_BANK_CONTEXT 3172736
+#endif
+#else
+#if defined(GUEST_CPU_COUNT) && GUEST_CPU_COUNT == 12
+#define PAUTH_BANK_CONTEXT 3067072
 #else
 #define PAUTH_BANK_CONTEXT 2640256
+#endif
+#endif
 #endif
 #define PAUTH_BANK_ENABLES 176
 #define PAUTH_BANK_ACTIVE 184

@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "sptm.h"
+#include "cpu.h"
+#include "sprr.h"
 #include "sptm-access.h"
 #include "sptm-root-memo.h"
 #if SNAP_ROOT_INDEX
@@ -43,11 +45,18 @@ static unsigned retype_kind(uint64_t old_type,uint64_t new_type)
          new_type == SPTM_MAC_COMMPAGE_RW || new_type == SPTM_MAC_COMMPAGE_RO ||
          new_type == SPTM_MAC_COMMPAGE_RX || new_type == SPTM_MAC_IOMMU ||
          new_type == SPTM_MAC_USER_EXEC || new_type == SPTM_MAC_USER_TPRO ||
+#if SNAP_USER_JIT
+         new_type == SPTM_MAC_USER_JIT ||
+#endif
          new_type == SPTM_MAC_TXM_DEFAULT))
         return RETYPE_FROM_DEFAULT;
     if (new_type == SPTM_MAC_DEFAULT) {
         if (old_type == SPTM_MAC_KERNEL_RESTRICTED || old_type == SPTM_MAC_ROZONE ||
-            old_type == SPTM_MAC_USER_EXEC || old_type == SPTM_MAC_USER_TPRO)
+            old_type == SPTM_MAC_USER_EXEC || old_type == SPTM_MAC_USER_TPRO
+#if SNAP_USER_JIT
+            || old_type == SPTM_MAC_USER_JIT
+#endif
+            )
             return RETYPE_RELEASE_DATA;
         /* Type22's Apple bitmap is empty: ROZONE tables are never released. */
         if (old_type==SPTM_MAC_PAGE_TABLE || old_type==SPTM_MAC_PAGE_TABLE_SHARED)
@@ -246,6 +255,11 @@ enum sptm_result sptm_mac_retype(const struct sptm_memory *m, uint64_t pa,
     int new_iommu = new_type == SPTM_MAC_IOMMU;
     int exec_transition=old_type==SPTM_MAC_USER_EXEC || new_type==SPTM_MAC_USER_EXEC;
     int tpro_transition=old_type==SPTM_MAC_USER_TPRO || new_type==SPTM_MAC_USER_TPRO;
+#if SNAP_USER_JIT
+    int jit_transition=old_type==SPTM_MAC_USER_JIT || new_type==SPTM_MAC_USER_JIT;
+#else
+    int jit_transition=0;
+#endif
     int txm_donation=old_type==SPTM_MAC_DEFAULT && new_type==SPTM_MAC_TXM_DEFAULT;
     int release_table = !!(kind&RETYPE_RELEASE_TABLE);
     int release_root = !!(kind&RETYPE_RELEASE_ROOT);
@@ -256,6 +270,9 @@ enum sptm_result sptm_mac_retype(const struct sptm_memory *m, uint64_t pa,
     if (release_root && !m->retire_user_root) return SPTM_BAD_CONFIG;
     if(exec_transition && !m->retype_user_exec)return SPTM_BAD_CONFIG;
     if(tpro_transition && !m->retype_user_tpro)return SPTM_BAD_CONFIG;
+#if SNAP_USER_JIT
+    if(jit_transition && !m->retype_user_jit)return SPTM_BAD_CONFIG;
+#endif
     if(txm_donation && !m->retype_txm_default)return SPTM_BAD_CONFIG;
     if ((share_root && !m->share_user_root) ||
         (release_shared && !m->retire_shared_root)) return SPTM_BAD_CONFIG;
@@ -320,9 +337,9 @@ enum sptm_result sptm_mac_retype(const struct sptm_memory *m, uint64_t pa,
         if (entry[6] || entry[7]) return SPTM_FRAME_BUSY;
     } else if (entry[4] & 3) return SPTM_FRAME_BUSY;
     if (!release_root && !share_root && !release_shared)
-        for (unsigned i = (exec_transition || txm_donation) ? 12 : 8; i < 16; i++)
+        for (unsigned i = (exec_transition || jit_transition || txm_donation) ? 12 : 8; i < 16; i++)
             if (entry[i]) return SPTM_FRAME_BUSY;
-    if(exec_transition && (entry[3] || entry[4] || entry[5] || entry[6] || entry[7] ||
+    if((exec_transition || jit_transition) && (entry[3] || entry[4] || entry[5] || entry[6] || entry[7] ||
                            (entry[11]&0x80)))return SPTM_FRAME_BUSY;
     /* XNU_USER_TPRO has no preserved references. The reached unaliased
      * constructor/destructor state has no private flags either. */
@@ -430,6 +447,10 @@ enum sptm_result sptm_mac_retype(const struct sptm_memory *m, uint64_t pa,
         return SPTM_SHADOW_FAILED;
     if(tpro_transition && !m->retype_user_tpro(m->ctx,pa,old_type,new_type))
         return SPTM_SHADOW_FAILED;
+#if SNAP_USER_JIT
+    if(jit_transition && !m->retype_user_jit(m->ctx,pa,old_type,new_type))
+        return SPTM_SHADOW_FAILED;
+#endif
     if(txm_donation && !m->retype_txm_default(m->ctx,pa,old_type,new_type))
         return SPTM_SHADOW_FAILED;
     /* No failure below. The record still holds the old type and counts:
@@ -459,7 +480,7 @@ enum sptm_result sptm_mac_retype(const struct sptm_memory *m, uint64_t pa,
      * its ASID bytes, which retirement clears or shared conversion replaces.
      * Clearing this interval produces the supported post-transition state. */
     for (unsigned i = 4; i < SPTM_MAC_ENTRY_SIZE; i++)
-        if(!(exec_transition || txm_donation) || i<8 || i>=12)entry[i] = 0;
+        if(!(exec_transition || jit_transition || txm_donation) || i<8 || i>=12)entry[i] = 0;
     /* PAGE_TABLE's constructor stores the level byte at entry+4. */
     if (page_table_type(new_type)) entry[4] = (uint8_t)options;
     if (new_iommu) {
@@ -573,7 +594,7 @@ enum sptm_result sptm_mac_configure_root(const struct sptm_memory *m,
     struct sptm_user_geometry g;unsigned before=(unsigned)f[10]|(unsigned)f[11]<<8;
     if(!(f[4]|f[5]) || !sptm_mac_user_geometry(f[12],before,&g) ||
        f[13] || f[14] || f[15] || !sptm_mac_user_binding_valid(m,f))return SPTM_BAD_TABLE;
-    if(((unsigned)f[6]|(unsigned)f[7]<<8)>g.root_groups+6)return SPTM_BAD_REFERENCE;
+    if(((unsigned)f[6]|(unsigned)f[7]<<8)>g.root_groups+GUEST_CPU_COUNT)return SPTM_BAD_REFERENCE;
     unsigned after=(before&~(unsigned)mask)|((unsigned)value&(unsigned)mask);
     struct sptm_root_configuration *c=m->root_configuration;
     if(c->calls==UINT64_MAX || (before!=after && c->changes==UINT64_MAX))return SPTM_BAD_CONFIG;

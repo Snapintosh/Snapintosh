@@ -139,8 +139,12 @@ def hide_amx(image, data):
     sequence is found by instructions, then checked through its global,
     32-bit/64-bit commpage and optional x86 commpage stores. SME bits survive.
     """
-    pinned = 'dc9019ae39187b36936c2c513b485e513f15cd966b5c887ac88ffd2925976c62'
-    if hashlib.sha256(image.data).hexdigest() != pinned:
+    pinned = hashlib.sha256(image.data).hexdigest()
+    admitted = frozenset((
+        'dc9019ae39187b36936c2c513b485e513f15cd966b5c887ac88ffd2925976c62',  # J700 26A428 mac17p
+        '425443373a0fd1a7f5cac5a772aa18e43f40e6f71fe0f21cf8a468b33180983f',  # J616c 26A428 mac16j
+    ))
+    if pinned not in admitted:
         raise ValueError('hide-amx requires the reviewed J700 26A428 kernelcache')
     if len(data) != len(image.data):
         raise ValueError('hide-amx loaded image size differs')

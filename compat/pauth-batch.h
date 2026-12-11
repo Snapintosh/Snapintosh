@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 #pragma once
 #include "sptm.h"
+#ifndef SNAP_NATIVE_PAUTH_BATCH
+#define SNAP_NATIVE_PAUTH_BATCH 0
+#endif
 #define PAUTH_BATCH_MAX 64
 struct pauth_batch_entry { uint64_t pointer,modifier; uint32_t key,padding; };
 _Static_assert(sizeof(struct pauth_batch_entry)==24,"SPTM sign record stride");
@@ -13,6 +16,15 @@ struct pauth_batch_state {
 /* sign returns1 only when signing succeeded and all host state is restored. */
 typedef int (*pauth_batch_sign_fn)(void *,const struct pauth_batch_entry *,
                                   uint64_t,uint64_t,uint64_t *);
+#if SNAP_NATIVE_PAUTH_BATCH
+typedef int (*pauth_batch_sign_many_fn)(void *,const struct pauth_batch_entry *,uint64_t,
+                                        uint64_t,uint64_t,uint64_t *,uint64_t *);
+#endif
 enum sptm_result pauth_batch_sign(const struct sptm_memory *,struct pauth_batch_state *,
     uint64_t input_pa,uint64_t count,uint64_t scratch_pa,uint64_t scratch_va,
     uint64_t tbi,uint64_t tbid,pauth_batch_sign_fn,void *);
+#if SNAP_NATIVE_PAUTH_BATCH
+enum sptm_result pauth_batch_sign_many(const struct sptm_memory *,struct pauth_batch_state *,
+    uint64_t input_pa,uint64_t count,uint64_t scratch_pa,uint64_t scratch_va,
+    uint64_t tbi,uint64_t tbid,pauth_batch_sign_many_fn,void *);
+#endif

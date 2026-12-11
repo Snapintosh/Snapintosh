@@ -51,7 +51,25 @@
 #define QCC2072_WIFI_F_ENABLE     1u
 #define QCC2072_WIFI_PARAMS_WORDS 12
 #define QCC2072_WIFI_STAGE2_MAX   5u
-/* The endpoint as UEFI leaves it (hardware 2026-10-21): ECAM bus 1, two BARs. */
+/* The endpoint as UEFI leaves it: A16 QCC2072 default, or SP11 WCN7850 under SNAP_WCN7850. */
+#if defined(SNAP_WCN7850) && SNAP_WCN7850
+#define QCC2072_WIFI_PCI_ID       0x110717cbULL
+#define QCC2072_WIFI_PCI_SUBSYS   0x110717cbULL
+#define QCC2072_WIFI_BAR0_PA      0x7c400000ULL
+#define QCC2072_WIFI_BAR0_BYTES   0x100000ULL
+/* WCN7850 has no BAR2; map a zeroed read-only RAM page right after CONTROL so reg 0..4 stay uniform. */
+#define QCC2072_WIFI_BAR2_PA      0xb6004000ULL
+#define QCC2072_WIFI_BAR2_BYTES   0x1000ULL
+#define QCC2072_WIFI_ECAM_PA      0x7c100000ULL
+#define QCC2072_WIFI_ECAM_BYTES   0x1000ULL
+/* 96 MiB arena: WCN7850 amss (6.3 MiB) + datapath/REO (~50 MiB) + WLFW host DDR (15 MiB) = ~71 MiB. */
+#define QCC2072_WIFI_DMA_PA       0xb0000000ULL
+#define QCC2072_WIFI_DMA_BYTES    0x6000000ULL
+#define QCC2072_WIFI_CONTROL_PA   0xb6000000ULL
+#define QCC2072_WIFI_CONTROL_BYTES 0x1000ULL
+#else
+#define QCC2072_WIFI_PCI_ID       0x111217cbULL
+#define QCC2072_WIFI_PCI_SUBSYS   0xe14f105bULL
 #define QCC2072_WIFI_BAR0_PA      0x78000000ULL
 #define QCC2072_WIFI_BAR0_BYTES   0x100000ULL
 #define QCC2072_WIFI_BAR2_PA      0x78200000ULL
@@ -63,6 +81,7 @@
 #define QCC2072_WIFI_DMA_BYTES    0x4000000ULL
 #define QCC2072_WIFI_CONTROL_PA   0xe0000000ULL
 #define QCC2072_WIFI_CONTROL_BYTES 0x1000ULL
+#endif
 #define QCC2072_WIFI_COMMAND      4u          /* PCI command register offset */
 #define QCC2072_WIFI_CMD_MEMORY   0x2u        /* memory space decode */
 #define QCC2072_WIFI_CMD_MASTER   0x4u        /* bus master */
@@ -108,7 +127,7 @@ static inline int qcc2072_wifi_record_valid(const volatile uint64_t *r)
 {
     static const uint64_t fixed[][2] = {
         {0, QCC2072_WIFI_RECORD_MAGIC}, {1, 1}, {2, 8 * QCC2072_WIFI_RECORD_WORDS}, {3, 1},
-        {6, 0x111217cbULL}, {7, 0xe14f105bULL}, {8, 0x40100ULL}, {9, 31},
+        {6, QCC2072_WIFI_PCI_ID}, {7, QCC2072_WIFI_PCI_SUBSYS}, {8, 0x40100ULL}, {9, 31},
         {10, QCC2072_WIFI_BAR0_PA}, {11, QCC2072_WIFI_BAR0_BYTES},
         {12, QCC2072_WIFI_BAR2_PA}, {13, QCC2072_WIFI_BAR2_BYTES}, {14, QCC2072_WIFI_ECAM_PA},
         {15, QCC2072_WIFI_DMA_PA}, {16, QCC2072_WIFI_DMA_PA}, {17, QCC2072_WIFI_DMA_BYTES},
@@ -131,7 +150,11 @@ static inline int qcc2072_wifi_rows(const struct qcc2072_wifi_params *p,
         return -1;
     out[0] = (struct stage2_range){p->bar0_pa, p->bar0_end, S2_AP_RW | S2_ATTRS_DEVICE, S2_XN};
     out[1] = (struct stage2_range){p->dma_pa, p->dma_end, S2_AP_RW | QCC2072_WIFI_S2_ATTRS_NC, S2_XN};
+#if defined(SNAP_WCN7850) && SNAP_WCN7850
+    out[2] = (struct stage2_range){p->bar2_pa, p->bar2_end, QCC2072_WIFI_S2_ATTRS_NC | S2_AP_RO, S2_XN};
+#else
     out[2] = (struct stage2_range){p->bar2_pa, p->bar2_end, S2_AP_RW | S2_ATTRS_DEVICE, S2_XN};
+#endif
     out[3] = (struct stage2_range){p->ecam_pa, p->ecam_end, S2_AP_RO | S2_ATTRS_DEVICE, S2_XN};
     out[4] = (struct stage2_range){p->control_pa, p->control_end, S2_AP_RO | QCC2072_WIFI_S2_ATTRS_NC, S2_XN};
     return (int)QCC2072_WIFI_STAGE2_MAX;

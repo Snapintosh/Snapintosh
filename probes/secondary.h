@@ -2,11 +2,12 @@
 #ifndef SNAP_SECONDARY_H
 #define SNAP_SECONDARY_H
 #include <stdint.h>
+#include "../compat/cpu.h"
 #define SECONDARY_MAGIC UINT64_C(0x31504d5350414e53) /* SNAPSMP1 */
 struct secondary_config {
     uint64_t magic, size, boot_affinity, mask;
     uint64_t regime[4]; /* SCTLR, TCR, TTBR0, MAIR: host-verified EL2 mappings */
-    uint64_t affinity[6], redistributor[6];
+    uint64_t affinity[GUEST_CPU_COUNT], redistributor[GUEST_CPU_COUNT];
 };
 /* First 88 bytes are shared with secondary.S. Records occupy separate pages.
  * Immutable launch data is published before CPU_ON; each CPU owns its report. */
@@ -20,10 +21,9 @@ struct secondary {
     uint64_t observed_regime[4], active_vncr, active_vmpidr, active_vttbr;
     uint64_t initial_cpacr, initial_cptr, final_cpacr, final_cptr;
 };
-_Static_assert(sizeof(struct secondary_config)==160,"secondary host ABI");
+_Static_assert(sizeof(struct secondary_config)==(8+2*GUEST_CPU_COUNT)*8,"secondary host ABI");
 #if SNAP_PLATFORM_SP11
 /* GUEST_CPU_COUNT is overridable on SP11 only (compat/cpu.h); the host fills one entry per vCPU slot. */
-#include "../compat/cpu.h"
 _Static_assert(sizeof(((struct secondary_config *)0)->affinity)==GUEST_CPU_COUNT*sizeof(uint64_t),
                "secondary_config.affinity has one entry per guest vCPU");
 _Static_assert(sizeof(((struct secondary_config *)0)->redistributor)==GUEST_CPU_COUNT*sizeof(uint64_t),

@@ -65,7 +65,11 @@ TOUCHPAD = Device(F_TOUCHPAD, '/device-tree/arm-io/i2c-hid-tpd', 0x00B80000, 0x1
 SAM_SP11 = Device(F_KEYBOARD, '/device-tree/arm-io/sam-uart-hid', 0x00B88000, 0, 0, 0x045E, 0x0C8B,
                   'Surface Pro 11 Type Cover SAM',
                   'SP11 DSDT UAR3 (QUP_0_SE_2) SAM UART2 4 Mbaud; fw 27.201.139 + kbd/tpd live verified')
+BT_SP11 = Device(F_TOUCHPAD, '/device-tree/arm-io/bt-uart', 0x00A98000, 0, 0, 0x0489, 0xE0F3,
+                 'Surface Pro 11 WCN7850 Bluetooth',
+                 'SP11 DSDT BTH0 -> UR15 (QUP_1_SE_6) UART14 3.2 Mbaud; SoC 0x40170200 live verified')
 SAM_MATCH = 'snapintosh,geni-sam-uart'
+BT_MATCH = 'snapintosh,geni-bt-uart'
 DEVICES = (KEYBOARD, TOUCHPAD)
 
 
@@ -76,11 +80,14 @@ class I2CInputSpec:
     poll_us: int = 8000
     irq_policy: int = IRQ_POLICY_MASKED
     sam_sp11: bool = False
+    bt_uart_sp11: bool = False
 
     def __post_init__(self):
-        if self.sam_sp11:
-            if not self.keyboard or self.touchpad:
-                raise ValueError('sam_sp11 uses the single SAM UART2 slot (keyboard=True, touchpad=False)')
+        if self.sam_sp11 or self.bt_uart_sp11:
+            if self.touchpad:
+                raise ValueError('SP11 UART slots use sam_sp11 / bt_uart_sp11, not I2C touchpad')
+            if not (self.sam_sp11 or self.bt_uart_sp11):
+                raise ValueError('SP11 UART enables no device')
         elif not (self.keyboard or self.touchpad):
             raise ValueError('i2c_input enables no device')
         if not 1000 <= self.poll_us <= 100000:
@@ -95,8 +102,13 @@ class I2CInputSpec:
                              'survey and descriptors on a stopped run, then set TOUCHPAD_QUALIFIED')
 
     def devices(self):
-        if self.sam_sp11:
-            return (SAM_SP11,)
+        if self.sam_sp11 or self.bt_uart_sp11:
+            devs = []
+            if self.sam_sp11:
+                devs.append(SAM_SP11)
+            if self.bt_uart_sp11:
+                devs.append(BT_SP11)
+            return tuple(devs)
         return tuple(d for d in DEVICES if (d is KEYBOARD and self.keyboard) or
                      (d is TOUCHPAD and self.touchpad))
 
@@ -107,9 +119,10 @@ class I2CInputSpec:
 def stage2_ranges(spec):
     """The monitor's passthrough, as probes/xnuboot.stage2_ranges lists ranges."""
     spec.require_qualified()
-    if spec.sam_sp11:
-        return [(SAM_SP11.pa, SAM_SP11.pa + PAGE, 'rw',
-                 f'{SAM_SP11.node.rsplit("/", 1)[1]} GENI UART page (Device-nGnRE)')]
+    if spec.sam_sp11 or spec.bt_uart_sp11:
+        return [(d.pa, d.pa + PAGE, 'rw',
+                 f'{d.node.rsplit("/", 1)[1]} GENI UART page (Device-nGnRE)')
+                for d in spec.devices()]
     return [(d.pa, d.pa + PAGE, 'rw', f'{d.node.rsplit("/", 1)[1]} GENI I2C page (Device-nGnRE)')
             for d in spec.devices()]
 
@@ -117,8 +130,10 @@ def stage2_ranges(spec):
 def params_words(spec):
     """struct i2c_input_params, in field order."""
     spec.require_qualified()
-    if spec.sam_sp11:
-        return [MAGIC, F_KEYBOARD, SAM_SP11.pa, SAM_SP11.pa + PAGE, 0, 0]
+    if spec.sam_sp11 or spec.bt_uart_sp11:
+        k = [SAM_SP11.pa, SAM_SP11.pa + PAGE] if spec.sam_sp11 else [0, 0]
+        t = [BT_SP11.pa, BT_SP11.pa + PAGE] if spec.bt_uart_sp11 else [0, 0]
+        return [MAGIC, spec.flags(), *k, *t]
     words = [MAGIC, spec.flags()]
     for d in DEVICES:
         words += [d.pa, d.pa + PAGE] if d in spec.devices() else [0, 0]
@@ -173,19 +188,23 @@ def prepare_tree(dt, spec, owned=()):
     for d in spec.devices():
         if d.node in dt.nodes:
             raise ValueError(f'{d.node} already exists')
-    match = SAM_MATCH if spec.sam_sp11 else MATCH
-    for path, props in dt.nodes.items():
-        compatible = props.get('compatible')
-        if compatible is not None and match.encode() in bytes(compatible.value).split(b'\0'):
-            raise ValueError(f'{path} already claims {match}')
+    dev_match = lambda d: (SAM_MATCH if d is SAM_SP11 else BT_MATCH if d is BT_SP11 else MATCH)
+    for d in spec.devices():
+        mstr = dev_match(d)
+        for path, props in dt.nodes.items():
+            compatible = props.get('compatible')
+            if compatible is not None and mstr.encode() in bytes(compatible.value).split(b'\0'):
+                raise ValueError(f'{path} already claims {mstr}')
     u32 = lambda *v: struct.pack(f'<{len(v)}I', *v)
     dt.put(bus, 'ranges', raw.value + b''.join(struct.pack('<3Q', *r) for r in add))
     made = []
     for d in spec.devices():
+        mstr = dev_match(d)
+        dtype = (b'sam-uart-hid\0' if d is SAM_SP11 else b'bt-uart\0' if d is BT_SP11 else b'i2c-hid\0')
         props = {
             'name': d.node.rsplit('/', 1)[1].encode() + b'\0',
-            'compatible': match.encode() + b'\0',
-            'device_type': (b'sam-uart-hid\0' if spec.sam_sp11 else b'i2c-hid\0'),
+            'compatible': mstr.encode() + b'\0',
+            'device_type': dtype,
             'reg': struct.pack('<QQ', CHILD_OFFSET + d.pa, PAGE),
             'snapintosh,hid-address': u32(d.address),
             'snapintosh,hid-descriptor-reg': u32(d.descriptor_register),

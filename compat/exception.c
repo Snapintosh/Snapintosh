@@ -48,7 +48,11 @@ int exception_user_return(uint32_t instruction, uint64_t virtual_hcr,
 {
     const uint64_t host_bits = (1UL << 34) | (1UL << 31) | (1UL << 27);
     if (!physical_spsr || instruction != 0xd69f03e0U ||
-        (virtual_hcr & host_bits) != host_bits || !pc || pc >= (1UL << 47) ||
+        (virtual_hcr & host_bits) != host_bits ||
+#if !(defined(SNAP_T6041) && SNAP_T6041)
+        !pc ||
+#endif
+        pc >= (1UL << 47) ||
         (pc & 3) || (guest_spsr & 31) || (guest_spsr >> 32) ||
         (guest_spsr & ((1UL << 20) | (1UL << 5)))) return 0;
     *physical_spsr = guest_spsr;

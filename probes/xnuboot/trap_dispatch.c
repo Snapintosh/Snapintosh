@@ -427,9 +427,16 @@ static int xnuboot_trap_locked(uint64_t *frame, uint64_t esr, uint64_t *elr)
                 }
             }
 #endif
+#if defined(SNAP_T6041) && SNAP_T6041
+#define SNAP_CPU_START_BASE UINT64_C(0x502888000)
+#define SNAP_CPU_START_LAST UINT64_C(0x502888010)
+#else
+#define SNAP_CPU_START_BASE UINT64_C(0x300734000)
+#define SNAP_CPU_START_LAST UINT64_C(0x30073400c)
+#endif
             /* Exact binary: global core mask at +4 precedes cluster starts
-             * at +8/+c. Only the cluster write may call the real executor. */
-            if (ipa>=UINT64_C(0x300734004) && ipa<=UINT64_C(0x30073400c) &&
+             * at +8/+c[/+10]. Only the cluster write may call the real executor. */
+            if (ipa>=SNAP_CPU_START_BASE+4 && ipa<=SNAP_CPU_START_LAST &&
                 c->host_cpus && ec==0x24 &&
                 !(iss&(1U<<7))) {
                 struct dc_access a=dc_decode(esr);
@@ -437,9 +444,9 @@ static int xnuboot_trap_locked(uint64_t *frame, uint64_t esr, uint64_t *elr)
                 struct secondary_request request={c,*elr};
                 if (a.valid && a.write && guest_cpu_release_write(&c->cpu_release,
 #if SNAP_BOOT_RELOCATE
-                    boot_relocate_release_mask(c->host_cpus->mask),ipa-UINT64_C(0x300734000),a.size,value,
+                    boot_relocate_release_mask(c->host_cpus->mask),ipa-SNAP_CPU_START_BASE,a.size,value,
 #else
-                    c->host_cpus->mask,ipa-UINT64_C(0x300734000),a.size,value,
+                    c->host_cpus->mask,ipa-SNAP_CPU_START_BASE,a.size,value,
 #endif
                     secondary_release,&request)) { *elr+=4;return 0; }
             }
@@ -448,14 +455,15 @@ static int xnuboot_trap_locked(uint64_t *frame, uint64_t esr, uint64_t *elr)
              * (e.g. 4 physical cores, mask=0x0e) and leaves Cluster 1 (CPUs 4..5)
              * unstarted, drop single-bit 32-bit start stores outside host_cpus->mask. */
             if (c->host_cpus && ec==0x24 && !(iss&(1U<<7)) &&
-                ipa>=UINT64_C(0x300734004) && ipa<=UINT64_C(0x30073400c)) {
+                ipa>=SNAP_CPU_START_BASE+4 && ipa<=SNAP_CPU_START_LAST) {
                 struct dc_access a=dc_decode(esr);
                 uint64_t value=dc_narrow(&a,a.reg==31 ? 0 : frame[a.reg]);
                 if (a.valid && a.write && a.size == 4 && value && !(value & (value - 1))) {
-                    uint64_t off_cpu = ipa - UINT64_C(0x300734000);
-                    uint64_t global = (off_cpu == 12) ? (value << 4) : value;
-                    if ((off_cpu == 4 || off_cpu == 8 || off_cpu == 12) &&
-                        (global & UINT64_C(0x3e)) && !(global & c->host_cpus->mask)) {
+                    uint64_t off_cpu = ipa - SNAP_CPU_START_BASE;
+                    uint64_t global = (off_cpu == 16) ? (value << 8) : (off_cpu == 12) ? (value << 4) : value;
+                    if ((off_cpu == 4 || off_cpu == 8 || off_cpu == 12 || off_cpu == 16) &&
+                        (global & (((UINT64_C(1) << GUEST_CPU_COUNT) - 1) & ~UINT64_C(1))) &&
+                        !(global & c->host_cpus->mask)) {
                         *elr += 4;
                         return 0;
                     }
