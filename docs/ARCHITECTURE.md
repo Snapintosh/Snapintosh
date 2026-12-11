@@ -59,6 +59,7 @@ the loader in `probes/xnuboot.*` builds it into the guest image.
 | Device tree | The loader starts from Apple's J700 device tree, adapts it to this machine and adds nodes for Snapintosh devices (`probes/appledt.py`). |
 | Storage | A virtual ANS2 (Apple's NVMe controller) in `compat/ans.c`, backed by the A16's real NVMe through `compat/nvme-host.c`. The guest sees an Apple SSD and boots its installed volumes from it. |
 | GPU | Owns the Adreno's ring buffer and SMMU on the guest's behalf (section 4). |
+| SP11 CPU power | The host preflight uses standard Qualcomm CPUCP SCMI discovery, then parks `NCC0`-`NCC2` at the 806.4 MHz floor and refuses macOS launch unless all three firmware `LEVEL_GET` fastchannels publish it. It never changes CPUCP performance limits. The Surface EC remains the owner of fan/chassis policy; Snapintosh does not write SAM fan or thermal-profile commands. |
 | Console and stop | A console ring that the Mac reads through q1n1, an optional two-way console shell (`tools/guest-console.py`), a watchdog, and the early-stop path: a stop on request, on a kernel panic or on the thermal guard. Each stop leaves a report that `tools/cycle.py` decodes. |
 | Guards | The thermal guard samples the SoC sensors and stops the run at a limit. The GPU and CPU DVFS governors stay off unless the guard is on. |
 

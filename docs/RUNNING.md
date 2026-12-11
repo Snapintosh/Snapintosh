@@ -114,6 +114,22 @@ python3 tools/guest-console.py --device udp://<interface> \
 python3 tools/request-stop.py --device udp://<interface> --reason "<text>"
 ```
 
+For the Surface Pro live desktop, the optional
+`tools/sp11-live-ssh-suite.py --host <guest-ip>` harness can run bounded
+userspace tests after Remote Login is available. It keeps the display awake,
+times app opens, samples CPU/process and VM state, verifies JIT and HTTPS, and
+collects logs and crash reports in the guest home directory on NVMe. Results are
+copied under `build/sp11-ssh-suites/`; if the watchdog wins before the final
+copy, rerun the printed `--recover --label ...` command after the next boot.
+
+`tools/sp11-live-boot.py --early-stop-delay SECONDS --capture-panel PATH.png`
+stops after the first successful AdrenoDisplay present and captures the
+framebuffer through the same q1n1 session before cleanup. A rendered Apple
+logo or progress bar satisfies the presentation sub-gate only; it is not
+desktop qualification. A desktop pass requires captured Dock/menu-bar or
+application-window pixels plus the corresponding WindowServer and display
+counters.
+
 The guest also stops on its own: on a kernel panic, when the thermal guard
 trips (`--thermal-guard`), at the early-stop delay after the first present
 (`--early-stop-delay`), or at the watchdog.
