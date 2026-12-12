@@ -29,8 +29,8 @@
 #define SP11_A7XX_CP_HW_FAULT           0x2084u
 #define SP11_A7XX_CP_INTERRUPT_STATUS   0x208Cu
 
-/* Verified GPUCC / GMU status addresses. */
-#define SP11_GPUCC_CX_GDSCR_PA          UINT64_C(0x03D99084)
+/* Verified Hamoa X1E80100 GPUCC / GMU status addresses (gpucc-x1e80100.c:533). */
+#define SP11_GPUCC_CX_GDSCR_PA          UINT64_C(0x03D99108)
 #define SP11_GMU_SPTPRAC_PWR_CLK_PA     UINT64_C(0x03D7E340)
 #define SP11_GMU_AHB_FENCE_STATUS_PA    UINT64_C(0x03D8EC4C)
 

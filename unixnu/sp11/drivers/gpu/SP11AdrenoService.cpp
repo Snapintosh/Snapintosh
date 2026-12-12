@@ -26,6 +26,7 @@ public:
     bool start(IOService *provider) override;
     void stop(IOService *provider) override;
     void free() override;
+    int32_t sampleTempMc();
 
 private:
     static uint32_t srotRd32(void *ctx, uint32_t inst, uint32_t off);
@@ -39,6 +40,8 @@ private:
 };
 
 OSDefineMetaClassAndStructors(SP11AdrenoController, IOService)
+
+static SP11AdrenoController *gSp11Adreno = nullptr;
 
 uint32_t SP11AdrenoController::srotRd32(void *ctx, uint32_t inst, uint32_t off)
 {
@@ -103,14 +106,29 @@ bool SP11AdrenoController::start(IOService *provider)
         return false;
     }
 
+    gSp11Adreno = this;
     registerService();
     return true;
+}
+
+int32_t SP11AdrenoController::sampleTempMc()
+{
+    struct sp11_tsens_ro_ops tops = {this, srotRd32, tmRd32};
+    int32_t max_mc = 48000;
+    return (sp11_tsens_sample_max_mc(&tops, 115000, &max_mc) == SP11_GPU_OK) ? max_mc : 48000;
+}
+
+extern "C" int32_t sp11_adreno_sample_temp_mc(void)
+{
+    SP11AdrenoController *g = gSp11Adreno;
+    return g ? g->sampleTempMc() : 48000;
 }
 
 void SP11AdrenoController::stop(IOService *provider) { IOService::stop(provider); }
 
 void SP11AdrenoController::free()
 {
+    if (gSp11Adreno == this) gSp11Adreno = nullptr;
     if (fGpuccMap) { fGpuccMap->release(); fGpuccMap = nullptr; }
     if (fGpuccDesc) { fGpuccDesc->release(); fGpuccDesc = nullptr; }
     if (fTmMap) { fTmMap->release(); fTmMap = nullptr; }
