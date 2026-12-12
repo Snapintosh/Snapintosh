@@ -136,14 +136,15 @@ void pLog(int level, const char *line) {
 }
 
 bool arenaInit() {
-    // Hamoa pcie4 is dma-coherent direct physical DMA. Allocate a contiguous
-    // <4 GiB arena first (Hamoa DRAM starts at 0x80000000) so WCN7850 32-bit
-    // MHI rings and BHI segments never exceed 32-bit bus addressing.
+    if (gArena.desc && gArena.blocks) return true;
+    // Hamoa pcie4 is dma-coherent direct physical DMA and WCN7850 uses 36-bit DMA
+    // (ATH12K_PCI_DMA_MASK = 36). Prefer <4 GiB if free, otherwise allocate in
+    // Hamoa's 36-bit high DRAM window (0x8_8000_0000..0xF_FFFF_FFFF).
     const struct { size_t sz; mach_vm_address_t mask; } plans[] = {
         { 32u * 1024u * 1024u, 0x00000000FFFFF000ULL },
-        { 16u * 1024u * 1024u, 0x00000000FFFFF000ULL },
         { 32u * 1024u * 1024u, 0x0000000FFFFFF000ULL },
         { 16u * 1024u * 1024u, 0x0000000FFFFFF000ULL },
+        {  8u * 1024u * 1024u, 0x0000000FFFFFF000ULL },
     };
     const IOOptionBits opts = static_cast<IOOptionBits>(kIODirectionInOut) |
                               static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) |
@@ -647,6 +648,8 @@ extern "C" void sheng_wifi_probe(void) {
     static volatile uint32_t started = 0;
     uint32_t expect = 0;
     if (!__atomic_compare_exchange_n(&started, &expect, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+    // Reserve contiguous 36-bit DMA arena early before launchd fragments physical RAM.
+    if (mode >= 2u) (void)arenaInit();
     thread_t t = nullptr;
     if (kernel_thread_start(wifiWorker, nullptr, &t) == KERN_SUCCESS) thread_deallocate(t);
 }
