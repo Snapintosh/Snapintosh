@@ -201,7 +201,17 @@ extern "C" bool sp11NvmeRootStart(const char **why)
                         static_cast<uint8_t *>(gNvme.dmaDesc->getBytesNoCopy()),
                         static_cast<uint64_t>(dmaPa), SP11_NVME_ARENA_BYTES, &pci);
     if (rc != SP11_NVME_OK) {
-        if (why) *why = "NVMe init failed";
+        static char errBuf[192];
+        snprintf(errBuf, sizeof(errBuf),
+                 "NVMe init rc=%d st=%u cap=%llx cc=%x csts=%x rp=%x ep=%x pm=%x/%x bar=%llx dma=%llx",
+                 rc, gNvme.ctrl.init_step,
+                 static_cast<unsigned long long>(gNvme.ctrl.init_cap),
+                 gNvme.ctrl.init_cc, gNvme.ctrl.init_csts,
+                 pci.rp_cmd, pci.ep_cmd, pci.rp_pmcsr, pci.ep_pmcsr,
+                 static_cast<unsigned long long>(pci.bar0_phys),
+                 static_cast<unsigned long long>(dmaPa));
+        IOLog(SP11_RT_LOG "%s\n", errBuf);
+        if (why) *why = errBuf;
         return false;
     }
     if (gNvme.ctrl.lba_bytes != 512u && gNvme.ctrl.lba_bytes != 4096u) {

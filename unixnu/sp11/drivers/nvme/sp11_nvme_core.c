@@ -111,6 +111,36 @@ static uint32_t ecam_bdf_off(uint8_t bus, uint8_t dev, uint8_t fn, uint16_t reg)
     return ((uint32_t)bus << 20) | ((uint32_t)dev << 15) | ((uint32_t)fn << 12) | (uint32_t)(reg & 0xFFCu);
 }
 
+/* Force PCI Power Management capability (cap ID 0x01) from D3hot/D2/D1 back to D0. */
+static uint16_t wake_pci_d0(const struct sp11_nvme_ops *ops, uint8_t bus, uint8_t dev, uint8_t fn)
+{
+    uint32_t st = ops->ecam_rd32(ops->ctx, ecam_bdf_off(bus, dev, fn, 0x04));
+    if (st == 0xFFFFFFFFu || !(st & (1u << 20)))
+        return 0u;
+    uint32_t ptr = ops->ecam_rd32(ops->ctx, ecam_bdf_off(bus, dev, fn, 0x34)) & 0xFCu;
+    for (unsigned hop = 0u; ptr >= 0x40u && ptr <= 0xFCu && hop < 48u; hop++) {
+        uint32_t cap = ops->ecam_rd32(ops->ctx, ecam_bdf_off(bus, dev, fn, (uint16_t)ptr));
+        if (cap == 0xFFFFFFFFu || cap == 0u)
+            break;
+        if ((cap & 0xFFu) == 0x01u) {
+            uint16_t pmcsr_off = (uint16_t)(ptr + 4u);
+            uint32_t pmcsr = ops->ecam_rd32(ops->ctx, ecam_bdf_off(bus, dev, fn, pmcsr_off));
+            if ((pmcsr & 0x3u) != 0u) {
+                ops->ecam_wr32(ops->ctx, ecam_bdf_off(bus, dev, fn, pmcsr_off), pmcsr & ~0x3u);
+                if (ops->delay_us)
+                    ops->delay_us(ops->ctx, 15000u);
+                pmcsr = ops->ecam_rd32(ops->ctx, ecam_bdf_off(bus, dev, fn, pmcsr_off));
+            }
+            return (uint16_t)(pmcsr & 0xFFFFu);
+        }
+        uint32_t next = (cap >> 8) & 0xFCu;
+        if (next == ptr)
+            break;
+        ptr = next;
+    }
+    return 0u;
+}
+
 int sp11_nvme_probe_ecam(const struct sp11_nvme_ops *ops, bool require_sp11_ids,
                          struct sp11_nvme_pci_info *out)
 {
@@ -165,6 +195,21 @@ int sp11_nvme_probe_ecam(const struct sp11_nvme_ops *ops, bool require_sp11_ids,
     out->ep_dev = found_dev;
     out->ep_fn = found_fn;
 
+    /*
+     * UEFI ExitBootServices() can clear Root Port MSE/BME or leave the Samsung
+     * NVMe in D3hot. Wake both the Root Port and Endpoint to D0 and re-enable
+     * Memory Space + Bus Master on both before reading BAR0 or issuing DMA.
+     */
+    if (found_bus != 0u) {
+        out->rp_pmcsr = wake_pci_d0(ops, 0u, 0u, 0u);
+        uint32_t rp_cmd = ops->ecam_rd32(ops->ctx, ecam_bdf_off(0u, 0u, 0u, 0x04));
+        rp_cmd = (rp_cmd & 0xFFFFu) | (1u << 1) | (1u << 2);
+        ops->ecam_wr32(ops->ctx, ecam_bdf_off(0u, 0u, 0u, 0x04), rp_cmd);
+        out->rp_cmd = (uint16_t)(ops->ecam_rd32(ops->ctx, ecam_bdf_off(0u, 0u, 0u, 0x04)) & 0xFFFFu);
+    }
+
+    out->ep_pmcsr = wake_pci_d0(ops, found_bus, found_dev, found_fn);
+
     uint32_t bar0_lo = ops->ecam_rd32(ops->ctx, ecam_bdf_off(found_bus, found_dev, found_fn, 0x10));
     uint32_t bar0_hi = ((bar0_lo & 0x6u) == 0x4u)
                            ? ops->ecam_rd32(ops->ctx, ecam_bdf_off(found_bus, found_dev, found_fn, 0x14))
@@ -176,8 +221,9 @@ int sp11_nvme_probe_ecam(const struct sp11_nvme_ops *ops, bool require_sp11_ids,
 
     /* Enable Memory Space (bit 1), Bus Master (bit 2), and disable legacy INTx (bit 10). */
     uint32_t cmd = ops->ecam_rd32(ops->ctx, ecam_bdf_off(found_bus, found_dev, found_fn, 0x04));
-    cmd |= (1u << 1) | (1u << 2) | (1u << 10);
+    cmd = (cmd & 0xFFFFu) | (1u << 1) | (1u << 2) | (1u << 10);
     ops->ecam_wr32(ops->ctx, ecam_bdf_off(found_bus, found_dev, found_fn, 0x04), cmd);
+    out->ep_cmd = (uint16_t)(ops->ecam_rd32(ops->ctx, ecam_bdf_off(found_bus, found_dev, found_fn, 0x04)) & 0xFFFFu);
     return SP11_NVME_OK;
 }
 
@@ -187,7 +233,8 @@ static int wait_csts_rdy(struct sp11_nvme_ctrl *ctrl, bool want_rdy)
     uint64_t limit_us = (uint64_t)ctrl->ready_timeout_ms * 1000u;
     for (;;) {
         uint32_t csts = ctrl->ops.bar_rd32(ctrl->ops.ctx, SP11_NVME_REG_CSTS);
-        if (csts & SP11_NVME_CSTS_CFS) {
+        ctrl->init_csts = csts;
+        if (want_rdy && (csts & SP11_NVME_CSTS_CFS)) {
             ctrl->dead = true;
             return SP11_NVME_ERR_CTRL;
         }
@@ -312,7 +359,13 @@ int sp11_nvme_init(struct sp11_nvme_ctrl *ctrl, const struct sp11_nvme_ops *ops,
     ctrl->io_cq_phase = 1u;
     ctrl->next_cid = 1u;
 
+    ctrl->init_step = 1u;
     uint64_t cap = bar_rd64(ops, SP11_NVME_REG_CAP);
+    if ((cap == 0u || cap == UINT64_MAX) && ops->delay_us) {
+        ops->delay_us(ops->ctx, 15000u);
+        cap = bar_rd64(ops, SP11_NVME_REG_CAP);
+    }
+    ctrl->init_cap = cap;
     if (cap == 0u || cap == UINT64_MAX)
         return SP11_NVME_ERR_CAP;
     uint32_t mqes = (uint32_t)(cap & 0xFFFFu) + 1u;
@@ -324,12 +377,23 @@ int sp11_nvme_init(struct sp11_nvme_ctrl *ctrl, const struct sp11_nvme_ops *ops,
 
     ctrl->dstrd = dstrd;
     ctrl->ready_timeout_ms = to_500ms ? (to_500ms * 500u) : 5000u;
+    if (ctrl->ready_timeout_ms < 5000u)
+        ctrl->ready_timeout_ms = 5000u;
 
-    /* Mask legacy interrupts and disable controller before reprogramming admin queues. */
+    /*
+     * Mask legacy interrupts and cleanly reset the controller before reprogramming
+     * admin queues. EDK2 NvmExpressDxe's ExitBootServices() leaves CC.SHN=01b and
+     * CSTS.SHST=10b; per NVMe 1.4 s7.6.2, write CC=0 to clear both EN and SHN.
+     */
+    ctrl->init_step = 2u;
     ops->bar_wr32(ops->ctx, SP11_NVME_REG_INTMS, 0xFFFFFFFFu);
     uint32_t cc = ops->bar_rd32(ops->ctx, SP11_NVME_REG_CC);
-    if (cc & SP11_NVME_CC_EN) {
-        ops->bar_wr32(ops->ctx, SP11_NVME_REG_CC, cc & ~SP11_NVME_CC_EN);
+    uint32_t csts = ops->bar_rd32(ops->ctx, SP11_NVME_REG_CSTS);
+    ctrl->init_cc = cc;
+    ctrl->init_csts = csts;
+    if ((cc & (SP11_NVME_CC_EN | SP11_NVME_CC_SHN_MASK)) != 0u ||
+        (csts & (SP11_NVME_CSTS_RDY | SP11_NVME_CSTS_SHST_MASK)) != 0u) {
+        ops->bar_wr32(ops->ctx, SP11_NVME_REG_CC, 0u);
         int rc = wait_csts_rdy(ctrl, false);
         if (rc != SP11_NVME_OK)
             return rc;
@@ -340,6 +404,7 @@ int sp11_nvme_init(struct sp11_nvme_ctrl *ctrl, const struct sp11_nvme_ops *ops,
     if (ops->dma_clean)
         ops->dma_clean(ops->ctx, SP11_NVME_OFF_ASQ, SP11_NVME_OFF_IDENT - SP11_NVME_OFF_ASQ);
 
+    ctrl->init_step = 3u;
     uint32_t aqa = ((SP11_NVME_ADMIN_DEPTH - 1u) << 16) | (SP11_NVME_ADMIN_DEPTH - 1u);
     ops->bar_wr32(ops->ctx, SP11_NVME_REG_AQA, aqa);
     bar_wr64(ops, SP11_NVME_REG_ASQ, dma_phys + SP11_NVME_OFF_ASQ);
@@ -347,11 +412,13 @@ int sp11_nvme_init(struct sp11_nvme_ctrl *ctrl, const struct sp11_nvme_ops *ops,
 
     uint32_t new_cc = SP11_NVME_CC_EN | SP11_NVME_CC_IOSQES_64 | SP11_NVME_CC_IOCQES_16;
     ops->bar_wr32(ops->ctx, SP11_NVME_REG_CC, new_cc);
+    ctrl->init_cc = ops->bar_rd32(ops->ctx, SP11_NVME_REG_CC);
     int rc = wait_csts_rdy(ctrl, true);
     if (rc != SP11_NVME_OK)
         return rc;
 
     /* Identify Controller (CNS = 0x01). */
+    ctrl->init_step = 4u;
     uint64_t id_pa = dma_phys + SP11_NVME_OFF_IDENT;
     zero_bytes(dma_virt + SP11_NVME_OFF_IDENT, SP11_NVME_PAGE_SIZE);
     if (ops->dma_clean)
@@ -380,6 +447,7 @@ int sp11_nvme_init(struct sp11_nvme_ctrl *ctrl, const struct sp11_nvme_ops *ops,
     ctrl->max_transfer_bytes = max_xfer;
 
     /* Identify Namespace 1 (CNS = 0x00, NSID = 1). */
+    ctrl->init_step = 5u;
     zero_bytes(dma_virt + SP11_NVME_OFF_IDENT, SP11_NVME_PAGE_SIZE);
     if (ops->dma_clean)
         ops->dma_clean(ops->ctx, SP11_NVME_OFF_IDENT, SP11_NVME_PAGE_SIZE);
@@ -401,6 +469,7 @@ int sp11_nvme_init(struct sp11_nvme_ctrl *ctrl, const struct sp11_nvme_ops *ops,
     ctrl->lba_bytes = 1u << lbads;
 
     /* Create I/O Completion Queue (QID = 1, PC = 1, polling mode IEN = 0). */
+    ctrl->init_step = 6u;
     uint64_t iocq_pa = dma_phys + SP11_NVME_OFF_IOCQ;
     uint32_t cq_sqe[16] = {
         SP11_NVME_ADM_CREATE_IOCQ, 0u, 0u, 0u, 0u, 0u,
@@ -412,6 +481,7 @@ int sp11_nvme_init(struct sp11_nvme_ctrl *ctrl, const struct sp11_nvme_ops *ops,
         return rc;
 
     /* Create I/O Submission Queue (QID = 1, CQID = 1, PC = 1). */
+    ctrl->init_step = 7u;
     uint64_t iosq_pa = dma_phys + SP11_NVME_OFF_IOSQ;
     uint32_t sq_sqe[16] = {
         SP11_NVME_ADM_CREATE_IOSQ, 0u, 0u, 0u, 0u, 0u,
@@ -422,6 +492,7 @@ int sp11_nvme_init(struct sp11_nvme_ctrl *ctrl, const struct sp11_nvme_ops *ops,
     if (rc != SP11_NVME_OK)
         return rc;
 
+    ctrl->init_step = 8u;
     ctrl->initialized = true;
     return SP11_NVME_OK;
 }

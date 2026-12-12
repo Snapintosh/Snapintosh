@@ -34,10 +34,12 @@
 
 /* CC / CSTS bits */
 #define SP11_NVME_CC_EN         (1u << 0)
+#define SP11_NVME_CC_SHN_MASK   (3u << 14)
 #define SP11_NVME_CC_IOSQES_64  (6u << 16)
 #define SP11_NVME_CC_IOCQES_16  (4u << 20)
 #define SP11_NVME_CSTS_RDY      (1u << 0)
 #define SP11_NVME_CSTS_CFS      (1u << 1)
+#define SP11_NVME_CSTS_SHST_MASK (3u << 2)
 
 /* Admin & NVM command opcodes */
 #define SP11_NVME_ADM_CREATE_IOSQ  0x01u
@@ -99,6 +101,8 @@ struct sp11_nvme_pci_info {
     uint32_t ep_class;
     uint64_t bar0_phys;
     uint8_t  ep_bus, ep_dev, ep_fn;
+    uint16_t rp_cmd, ep_cmd;
+    uint16_t rp_pmcsr, ep_pmcsr;
 };
 
 struct sp11_gpt_partition {
@@ -148,9 +152,13 @@ struct sp11_nvme_ctrl {
     uint64_t write_first_lba;
     uint64_t write_last_lba;
 
-    /* Counters */
+    /* Counters & init diagnostics */
     uint64_t reads, writes, flushes, refused, errors;
     uint16_t last_status;
+    uint32_t init_step;
+    uint64_t init_cap;
+    uint32_t init_cc;
+    uint32_t init_csts;
 };
 
 _Static_assert(SP11_NVME_OFF_DATA + SP11_NVME_DATA_MAX <= SP11_NVME_ARENA_BYTES,

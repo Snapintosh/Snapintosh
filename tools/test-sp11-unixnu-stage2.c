@@ -42,7 +42,9 @@ struct mock_nvme {
     uint16_t rp_vid, rp_did, ep_vid, ep_did;
     uint32_t rp_class, ep_class;
     uint64_t bar0_phys;
-    uint32_t ep_cmd;
+    uint32_t rp_cmd, ep_cmd;
+    uint32_t rp_pmcsr, ep_pmcsr;
+    bool     has_pm_cap;
 
     /* NVMe BAR0 state */
     uint64_t cap;
@@ -216,15 +218,23 @@ static uint32_t mock_ecam_rd32(void *ctx, uint32_t off)
     struct mock_nvme *m = (struct mock_nvme *)ctx;
     uint32_t bus = (off >> 20) & 0xFFu;
     uint32_t reg = off & 0xFFCu;
+    uint32_t cap_flag = m->has_pm_cap ? (1u << 20) : 0u;
     if (bus == 0u) {
         if (reg == 0x00u) return ((uint32_t)m->rp_did << 16) | m->rp_vid;
+        if (reg == 0x04u) return (m->rp_cmd & 0xFFFFu) | cap_flag;
         if (reg == 0x08u) return m->rp_class << 8;
+        if (m->has_pm_cap && reg == 0x34u) return 0x40u;
+        if (m->has_pm_cap && reg == 0x40u) return 0x0001u; /* PM cap ID 0x01, next 0 */
+        if (m->has_pm_cap && reg == 0x44u) return m->rp_pmcsr;
     } else if (bus == 1u) {
         if (reg == 0x00u) return ((uint32_t)m->ep_did << 16) | m->ep_vid;
-        if (reg == 0x04u) return m->ep_cmd;
+        if (reg == 0x04u) return (m->ep_cmd & 0xFFFFu) | cap_flag;
         if (reg == 0x08u) return m->ep_class << 8;
         if (reg == 0x10u) return (uint32_t)(m->bar0_phys & 0xFFFFFFFFu) | 0x4u;
         if (reg == 0x14u) return (uint32_t)(m->bar0_phys >> 32);
+        if (m->has_pm_cap && reg == 0x34u) return 0x40u;
+        if (m->has_pm_cap && reg == 0x40u) return 0x0001u;
+        if (m->has_pm_cap && reg == 0x44u) return m->ep_pmcsr;
     }
     return 0xFFFFFFFFu;
 }
@@ -232,8 +242,15 @@ static uint32_t mock_ecam_rd32(void *ctx, uint32_t off)
 static void mock_ecam_wr32(void *ctx, uint32_t off, uint32_t val)
 {
     struct mock_nvme *m = (struct mock_nvme *)ctx;
-    if (((off >> 20) & 0xFFu) == 1u && (off & 0xFFCu) == 0x04u)
-        m->ep_cmd = val;
+    uint32_t bus = (off >> 20) & 0xFFu;
+    uint32_t reg = off & 0xFFCu;
+    if (bus == 0u) {
+        if (reg == 0x04u) m->rp_cmd = val & 0xFFFFu;
+        if (m->has_pm_cap && reg == 0x44u) m->rp_pmcsr = val & 0xFFFFu;
+    } else if (bus == 1u) {
+        if (reg == 0x04u) m->ep_cmd = val & 0xFFFFu;
+        if (m->has_pm_cap && reg == 0x44u) m->ep_pmcsr = val & 0xFFFFu;
+    }
 }
 
 static uint32_t mock_bar_rd32(void *ctx, uint32_t off)
@@ -369,10 +386,23 @@ static void test_nvme_and_gpt_fence(void)
         .delay_us = mock_delay_us,
     };
 
-    /* 1. ECAM positive + negative probes */
+    /* 1. ECAM positive + negative probes (including UEFI ExitBootServices D3hot & RP MSE/BME=0 wake) */
     struct sp11_nvme_pci_info pci;
+    m.has_pm_cap = true;
+    m.rp_cmd = 0u;
+    m.ep_cmd = 0u;
+    m.rp_pmcsr = 3u; /* D3hot */
+    m.ep_pmcsr = 3u; /* D3hot */
     assert(sp11_nvme_probe_ecam(&ops, true, &pci) == SP11_NVME_OK);
     assert(pci.bar0_phys == m.bar0_phys);
+    assert((m.rp_cmd & 0x6u) == 0x6u);
+    assert((m.ep_cmd & 0x406u) == 0x406u);
+    assert((m.rp_pmcsr & 0x3u) == 0u);
+    assert((m.ep_pmcsr & 0x3u) == 0u);
+
+    /* Simulate UEFI NvmExpressDxe ExitBootServices() leaving CC.SHN=01b + CSTS.SHST=10b */
+    m.cc = SP11_NVME_CC_EN | (1u << 14);
+    m.csts = SP11_NVME_CSTS_RDY | (2u << 2);
     assert((m.ep_cmd & 0x406u) == 0x406u); /* MEM_EN | BME | INTX_DIS */
 
     m.ep_vid = 0x1234u;
