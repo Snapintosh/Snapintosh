@@ -380,15 +380,20 @@ int boot_kthread_report_nth(const char *, unsigned, char *, unsigned, char *, un
 extern void sp11_sam_hid_device_probe(void);
 void sheng_keyboard_probe(void) { sp11_sam_hid_device_probe(); }
 
-/* Optional Adreno/GPU-trace hooks (unused during CPU GOP presentation). */
-bool native_adreno_fences(uint32_t *, uint32_t *) { return false; }
-bool native_adreno_fences_detail(uint32_t *, uint32_t *, uint32_t *) { return false; }
-bool native_adreno_surface_fence(uint64_t, uint64_t, uint64_t, void *) { return false; }
-void native_adreno_register_display_wake(void (*)(void *), void *) {}
-void native_adreno_arm_display_watch(uint32_t, uint32_t, uint32_t, bool) {}
-void native_adreno_disarm_display_watch(void) {}
-int native_gpu_trace_enabled(void) { return 0; }
-void native_gpu_trace_record(uint32_t, uint32_t, const uint64_t *, uint32_t) {}
+/* Live Adreno X1-85 hooks live in libAdreno740.a (build-sp11-adreno-x185.py).
+ * Keep weak fallbacks here so configs with CONFIG_XNU_NATIVE_ADRENO=n still link cleanly. */
+__attribute__((weak)) bool native_adreno_fences(uint32_t *, uint32_t *) { return false; }
+__attribute__((weak)) bool native_adreno_fences_detail(uint32_t *, uint32_t *, uint32_t *) { return false; }
+__attribute__((weak)) bool native_adreno_surface_fence(uint64_t, uint64_t, uint64_t, void *) { return false; }
+__attribute__((weak)) void native_adreno_register_display_wake(void (*)(void *), void *) {}
+__attribute__((weak)) void native_adreno_arm_display_watch(uint32_t, uint32_t, uint32_t, bool) {}
+__attribute__((weak)) void native_adreno_disarm_display_watch(void) {}
+__attribute__((weak)) int native_gpu_trace_enabled(void) { return 0; }
+__attribute__((weak)) void native_gpu_trace_record(uint32_t, uint32_t, const uint64_t *, uint32_t) {}
+volatile uint32_t native_hid_input_events[8] = {0};
+bool boot_latency_enabled(void) { return false; }
+int boot_log_export_put(uint32_t, uint32_t, uint32_t, const void *, uint32_t) { return -1; }
+void sheng_sched_note_gpu_client_thread(void) {}
 
 /* SM8550 tablet-only probes intentionally omitted on Surface Pro 11 (SP11 runs its own drivers). */
 void native_hid_input_probe(void) {}
@@ -398,17 +403,17 @@ void sheng_thermal_probe(void) {}
 void sheng_thermal_level_probe(void) {}
 void sheng_board_clock_probe(void) {}
 void sheng_gpu_pool_probe(void) {}
-void sheng_gpu_power_probe(void) {}
+__attribute__((weak)) void sheng_gpu_power_probe(void) {}
 void sheng_video_probe(void) {}
-void sheng_wifi_probe(void) {}
-void sheng_bluetooth_probe(void) {}
+__attribute__((weak)) void sheng_wifi_probe(void) {}
+__attribute__((weak)) void sheng_bluetooth_probe(void) {}
 void sheng_usb_probe(void) {}
-void sheng_ethernet_probe(void) {}
+__attribute__((weak)) unsigned sheng_wifi_tx_room(void) { return 0; }
 void sheng_adsp_probe(void) {}
 void sheng_battery_probe(void) {}
 void sheng_audio_probe(void) {}
 void sheng_buttons_probe(void) {}
-void sheng_backlight_probe(void) {}
+__attribute__((weak)) void sheng_backlight_probe(void) {}
 void sheng_sleep_probe(void) {}
 void sheng_dpu_probe(void) {}
 }
@@ -521,6 +526,73 @@ void sheng_dpu_probe(void) {}
     run([llvm / "llvm-objcopy", "--remove-section=__DATA,__mod_init_func",
          "--globalize-symbol=__GLOBAL__sub_I_SP11SamHidDevice.cpp", sam_hid_obj, sam_hid_late])
 
+    # 5. ShengEthernet (en0 IOEthernetController for IOTimeSyncClockManager / clocksyncd / WindowServer)
+    eth_dir = OUT / "ethernet"
+    eth_dir.mkdir(exist_ok=True)
+    eth_abi = json.loads((REF_SCRIPTS / f"net-ether-{BUILD}.json").read_text())
+    require(eth_abi["kernelcache_sha256"] == abi["kernelcache_sha256"], "Ethernet fixture mismatch")
+    ionet = ROOT / ".cache/IONetworkingFamily-188"
+    if not (ionet / "IONetworkController.h").is_file():
+        run(["git", "clone", "-q", "--depth", "1", "--branch", "IONetworkingFamily-188",
+             "https://github.com/apple-oss-distributions/IONetworkingFamily.git", str(ionet)])
+    ionet_inc = eth_dir / "include/IOKit"
+    ionet_inc.mkdir(parents=True, exist_ok=True)
+    if not (ionet_inc / "network").exists():
+        (ionet_inc / "network").symlink_to(ionet)
+    compile_cpp(
+        REF_PKG / "ShengEthernet.cpp",
+        eth_dir / "ShengEthernet.o",
+        ("-I", str(eth_dir / "include"), "-idirafter", str(sdk_kernel),
+         f'-DSHENG_ETHERNET_CONTROLLER_SIZE={eth_abi["instance_size"]}',
+         f'-DSHENG_ETHERNET_INTERFACE_SIZE={eth_abi["interface_instance_size"]}'),
+    )
+    eth_raw = (eth_dir / "ShengEthernet.o").read_bytes()
+    eth_syms = object_symbols(eth_raw)
+    eth_pure = int(eth_abi["pure_target"], 16)
+    eth_bindings = {n: int(v, 16) + slide for n, v in eth_abi["bindings"].items()}
+    eth_family = tuple(
+        f"{len(c)}{c}" for c in (
+            "IONetworkController", "IOEthernetController", "IONetworkMedium",
+            "IONetworkInterface", "IOEthernetInterface", "IOOutputQueue",
+        )
+    )
+    eth_used = {n for n, _, k in eth_syms if k == 1 and any(c in n for c in eth_family)}
+
+    def verify_eth_vtable(cls: str, base: str, slots: list[tuple[int, int]]) -> None:
+        vt = f"__ZTV{len(cls)}{cls}"
+        own = (f"__ZN{len(cls)}{cls}", f"__ZNK{len(cls)}{cls}")
+        entries = object_vtable(eth_raw, eth_syms, vt, len(slots) + 1)
+        require(all(entries[: len(slots)]) and not entries[len(slots)], f"{vt}: expected {len(slots)} {base} slots")
+        override_slot: dict[str, int] = {}
+        for i, (name, word) in enumerate(entries[: len(slots)]):
+            require((word >> 63) and ((word >> 48) & 1) and (((word >> 49) & 3) == 0) and (((word >> 32) & 0xFFFF) == slots[i][1]),
+                    f"{vt} slot {i} ({name}) PAC diversity mismatch")
+            if name.startswith(own):
+                override_slot[name[len(own[0]) if name.startswith(own[0]) else len(own[1]):]] = i
+            elif any(c in name for c in eth_family):
+                require(slots[i][0] != eth_pure, f"{vt} slot {i} abstract")
+                eth_bindings.setdefault(name, slots[i][0] + slide)
+        for name in sorted(eth_used - set(eth_bindings)):
+            tail = next((name[len(q):] for q in (f"__ZN{len(base)}{base}", f"__ZNK{len(base)}{base}") if name.startswith(q)), None)
+            if tail in override_slot:
+                eth_bindings[name] = slots[override_slot[tail]][0] + slide
+        eth_used.update(e[0] for e in entries[: len(slots)] if not e[0].startswith(own) and any(c in e[0] for c in eth_family))
+
+    eth_slots = [(int(t, 16), int(d, 16)) for t, d in eth_abi["slots"]]
+    if_slots = [(int(t, 16), int(d, 16)) for t, d in eth_abi["interface_slots"]]
+    verify_eth_vtable("ShengEthernet", "IOEthernetController", eth_slots)
+    verify_eth_vtable("ShengWifiInterface", "IOEthernetInterface", if_slots)
+    missing_eth = sorted(eth_used - set(eth_bindings))
+    require(not missing_eth, f"Missing IOEthernet bindings: {missing_eth[:5]}")
+    eth_bind_objs = emit_bindings(
+        eth_dir, "eth", {n: eth_bindings[n] for n in eth_used},
+        lambda n: n.endswith("10gMetaClassE") or n.startswith("__ZTV"),
+        sdk,
+    )
+    eth_late = eth_dir / "ShengEthernet.late.o"
+    run([llvm / "llvm-objcopy", "--remove-section=__DATA,__mod_init_func",
+         "--globalize-symbol=__GLOBAL__sub_I_ShengEthernet.cpp", eth_dir / "ShengEthernet.o", eth_late])
+
     archive = OUT / "libNativeLegacyDisplay.late.a"
     archive.unlink(missing_ok=True)
     objs = [
@@ -529,6 +601,7 @@ void sheng_dpu_probe(void) {}
         OUT / "KeyStoreProbe.o", ks_late,
         aes_late, *aes_bind_objs, aes_dir / "SoftwareAesProbe.o",
         sam_hid_late, *hid_bind_objs,
+        eth_late, *eth_bind_objs,
     ]
     import hashlib
     run(["xcrun", "ar", "rcs", archive, *objs])
