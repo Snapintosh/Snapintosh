@@ -309,6 +309,7 @@ def main() -> int:
     ap.add_argument("--root-policies", type=Path, help="Optional signed VROOTB01 root-policies.bin for /chosen/memory-map/RootPolicies")
     ap.add_argument("--data-ramdisk", type=Path, help="Optional packed APFS Data seed (.dbr) for /chosen/memory-map/PackedRAMDisk")
     ap.add_argument("--trust-cache", type=Path, help="Optional trust cache bundle for /chosen/memory-map/TrustCache")
+    ap.add_argument("--gpu-addon", type=Path, help="Optional NGPUADD2 bundle for /chosen/memory-map/GpuAddon")
     ap.add_argument("--q1n1-tools", type=Path, default=Path(os.environ.get("Q1N1_TOOLS", "")), help="Directory containing q1n1proxy.py (or set Q1N1_TOOLS)")
     ap.add_argument("--usb-lock", type=Path, default=Path(os.environ.get("Q1N1_USB_LOCK", "")), help="Optional exclusive flock path (or set Q1N1_USB_LOCK)")
     ap.add_argument("--build-only", action="store_true", help="Only compile & verify trampoline offline")
@@ -343,6 +344,8 @@ def main() -> int:
         sidecars.append(("PackedRAMDisk", args.data_ramdisk.read_bytes()))
     if args.trust_cache:
         sidecars.append(("TrustCache", args.trust_cache.read_bytes()))
+    if args.gpu_addon:
+        sidecars.append(("GpuAddon", args.gpu_addon.read_bytes()))
 
     # Reserve exact ADT size with placeholder 16-byte entries first so sidecar PAs are exact
     placeholder_mm = {key: bytes(16) for key, _ in sidecars}
@@ -396,7 +399,9 @@ def main() -> int:
             t0 = time.monotonic()
             total_sent = 0
             step = 1 << 20
-            p.memset8(phys_base, 0, used)
+            zero_span = (end_va - base_va + 0x3FFF) & ~0x3FFF
+            for zoff in range(0, zero_span, 4 << 20):
+                p.memset8(phys_base + zoff, 0, min(4 << 20, zero_span - zoff))
             for vmaddr, vmsize, fileoff, filesize in segs:
                 if filesize == 0:
                     continue

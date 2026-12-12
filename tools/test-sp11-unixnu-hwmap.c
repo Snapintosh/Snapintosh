@@ -45,8 +45,8 @@ static void test_cpu_mpidr_and_gicr(void)
     assert(sp11_mpidr_to_logical(0x30000) == -1);   /* cluster 3 does not exist */
     assert(sp11_mpidr_to_logical(UINT64_C(1) << 32) == -1); /* Aff3 non-zero */
     assert(sp11_gicr_addr(SP11_CPU_TOTAL_CORES) == 0u);
-    assert(SP11_ARMCPU_SPI_IPI_BASE == 1008u);
-    assert(SP11_ARMCPU_SPI_IPI_LAST == 1019u);
+    assert(SP11_ARMCPU_SPI_IPI_BASE == 960u);
+    assert(SP11_ARMCPU_SPI_IPI_LAST == 971u);
 }
 
 static void test_display_60_120hz_math(void)

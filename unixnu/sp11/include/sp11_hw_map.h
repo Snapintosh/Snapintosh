@@ -54,8 +54,10 @@
 #define SP11_TIMER_PHYS_PPI_INTID   30u
 #define SP11_TIMER_HYP_PPI_INTID    26u
 
-/* Software-pended SPI IPI range used by ArmCpu with armcpu-spi-ipi=1 (12 slots). */
-#define SP11_ARMCPU_SPI_IPI_BASE    1008u
+/* Software-pended SPI IPI range used by ArmCpu with armcpu-spi-ipi=1 (12 slots).
+ * Live SP11 GIC-600AE GICD_TYPER=0xf87f051e -> ITLinesNumber=30 -> max INTID=991
+ * (INTIDs 1008..1019 are RAZ/WI; INTIDs 960..971 verified writable & routable). */
+#define SP11_ARMCPU_SPI_IPI_BASE    960u
 #define SP11_ARMCPU_SPI_IPI_LAST    (SP11_ARMCPU_SPI_IPI_BASE + SP11_CPU_TOTAL_CORES - 1u)
 
 /* APSS watchdog (accessible only at EL2; never write at EL1 under Gunyah). */
