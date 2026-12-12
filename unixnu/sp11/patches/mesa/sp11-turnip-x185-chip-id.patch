@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT
+# Map bare 32-bit Adreno X1-85 chip_id (0x43050c01) from NativeAdrenoABI to
+# Mesa freedreno_devices.py's wildcard-fuse entry (0xffff43050c01, gpu_id 740).
+--- a/src/freedreno/vulkan/tu_knl_darwin.cc
++++ b/src/freedreno/vulkan/tu_knl_darwin.cc
+@@ -2619,8 +2619,13 @@ tu_enumerate_devices(struct tu_instance *instance)
+    device->dev_id.gpu_id = ((info->chip_id >> 24) & 0xff) * 100 +
+                            ((info->chip_id >> 16) & 0xff) * 10 +
+                            ((info->chip_id >> 8) & 0xff);
+-   /* The chip id decodes to the Adreno family only for kgsl-style ids; the freedreno device table matches this chip by
+-    * chip id (0x43050a01) alone. */
+-   if (info->chip_id == 0x43050a01)
++   /* The chip id decodes to the Adreno family only for kgsl-style ids; the freedreno device table matches this chip by
++    * chip id alone. Adreno X1-85 (0x43050c01) is listed under the wildcard-fuse id 0xffff43050c01 in freedreno_devices.py. */
++   if (info->chip_id == 0x43050a01) {
+       device->dev_id.gpu_id = 740;
++   } else if (info->chip_id == 0x43050c01) {
++      device->dev_id.chip_id = 0xffff43050c01ULL;
++      device->dev_id.gpu_id = 740;
++   }
+    device->gmem_size = debug_get_num_option("TU_GMEM", info->gmem_bytes);
+    device->gmem_base = info->gmem_base;

@@ -276,6 +276,25 @@ def generate_hamoa_probe(work_dir: Path) -> Path:
     if old_pll0 not in board_h:
         raise SystemExit("GpuPowerBoard.h PLL0 anchor changed")
     board_h = board_h.replace(old_pll0, new_pll0, 1)
+
+    # On SP11 UEFI, gpu_cc_cx_gdsc may already be powered ON while gpu_cc_ahb_clk /
+    # gpu_cc_hlos1_vote_gpu_smmu_clk are OFF. Decouple clock enable from !cx_on so
+    # Stage 3 (adreno_smmu) always runs whenever CX is on.
+    old_cx_clk = (
+        "        if (bad) r->io_error = 1;\n"
+        "        if (r->powered_cx) {"
+    )
+    new_cx_clk = (
+        "        if (bad) r->io_error = 1;\n"
+        "    }\n"
+        "    if (mode >= 3 && r->cc == GPB_DONE && gpb_gdsc_on(r->cx_gdscr) &&\n"
+        "        (!gpb_clock_on(r->cc_smmu) || !(r->cc_ahb & GPB_CBCR_ENABLE))) {\n"
+        "        {"
+    )
+    if old_cx_clk not in board_h:
+        raise SystemExit("GpuPowerBoard.h CX clock anchor changed")
+    board_h = board_h.replace(old_cx_clk, new_cx_clk, 1)
+
     (work_dir / "GpuPowerBoard.h").write_text(board_h)
 
     # 2. Remove any stale shim headers so the real BootLatencyTrace.h / ThermalProbe.h /
@@ -323,16 +342,36 @@ int sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out)
     )
 
     # 3. Adapt GpuPowerProbe.cpp for SP11 Hamoa X1-85:
-    #    - chip_id 0x43050c01, kZapPhys 0x8d9fe000, default gpu-zap=0
+    #    - chip_id 0x43050c01 EVERYWHERE (gDeviceInfo, gColdConfig, gVoteInputs)
+    #    - kZapPhys 0x8d9fe000, default gpu-zap=0
+    #    - 5-OPP X1-85 DCVS table {0, 300, 390, 550, 687}, kGpuTop = 4, floor = 1
     #    - allow GPB_CC_CB_CLK write in clockWrite()
-    #    - mirror GPU bring-up stages to IOLog + define local boot_progress_ext buffers when BOOT_PROGRESS=n
-    #    - start GPU bring-up after 2 s (well before WindowServer's 30 s Metal timeout)
+    #    - do not fail gmuContext solely because firmware left unrelated SMRs valid
+    #      (ArmSmmu4KCheckFaultedStreams still strictly guards our target slots 0/1/2)
+    #    - mirror GPU bring-up stages to IOLog + periodic diagnostic line if Metal fails to publish
     probe = (REF / "package/GpuPowerProbe.cpp").read_text()
     replacements = [
         ("0x43050a01u", f"{SP11_CHIP_ID:#x}u"),
+        ("0x43050a01", f"{SP11_CHIP_ID:#x}"),
         ("constexpr uint64_t kZapPhys = 0x9b09a000", f"constexpr uint64_t kZapPhys = {SP11_ZAP_PHYS:#x}"),
         ("unsigned zap = 4;\n    PE_parse_boot_argn(\"gpu-zap\"", "unsigned zap = 0;\n    PE_parse_boot_argn(\"gpu-zap\""),
         ("off == GPB_CC_HUB_CX_INT_CLK;", "off == GPB_CC_HUB_CX_INT_CLK || off == GPB_CC_CB_CLK;"),
+        (
+            "const bool ready = r.smmu == GPB_DONE && !r.io_error && gpb_gdsc_on(r.cx_gdscr) && !r.smr_valid;",
+            "const bool ready = r.smmu == GPB_DONE && !r.io_error && gpb_gdsc_on(r.cx_gdscr);",
+        ),
+        (
+            "constexpr uint32_t kGpuMHz[9] = {0, 220, 295, 348, 401, 475, 550, 615, 680};\nconstexpr unsigned kGpuTop = 8;",
+            "constexpr uint32_t kGpuMHz[5] = {0, 300, 390, 550, 687};\nconstexpr unsigned kGpuTop = 4;",
+        ),
+        (
+            "unsigned floor = bootArg(\"gpu-dcvs-min\", 3);",
+            "unsigned floor = bootArg(\"gpu-dcvs-min\", 1);",
+        ),
+        (
+            "unsigned activeMin = bootArg(\"gpu-dcvs-active-min\", 3);",
+            "unsigned activeMin = bootArg(\"gpu-dcvs-active-min\", 1);",
+        ),
         (
             "extern char boot_progress_ext[8][48];\nextern char boot_progress_ext_wide[2][112];",
             "__attribute__((weak)) char boot_progress_ext[8][48];\n__attribute__((weak)) char boot_progress_ext_wide[2][112];",
@@ -342,11 +381,36 @@ int sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out)
             "void setRow(unsigned slot, const char *text) {\n    IOLog(\"SP11GPU[%u]: %s\\n\", slot, text);",
         ),
         ("IOSleep(10000);", "IOSleep(2000);"),
+        (
+            "    if (mode >= 5 && native_gpu_gmu_context.step == NativeAdrenoGmuContext::Ready && !native_gpu_gmu_context.status)\n"
+            "        gmuPrerequisites(native_gpu_power_result);\n"
+            "}",
+            "    if (mode >= 5 && native_gpu_gmu_context.step == NativeAdrenoGmuContext::Ready && !native_gpu_gmu_context.status)\n"
+            "        gmuPrerequisites(native_gpu_power_result);\n"
+            "    if (gMetalStage < 5) {\n"
+            "        for (unsigned rep = 0; rep < 30 && gMetalStage < 5; ++rep) {\n"
+            "            IOLog(\"SP11GPU-DIAG: stage=0x%x gcc=%d cc=%d smmu=%d gpu=%d cx=%08x sv=%08x smrV=%u gmuCtx=%u/%x clk=%u/%d gmu=%x/%x/%x/%x cold=%u/%u metal=%u/%x coh=%u\\n\",\n"
+            "                  native_gpu_power_stage, native_gpu_power_result.gcc, native_gpu_power_result.cc,\n"
+            "                  native_gpu_power_result.smmu, native_gpu_power_result.gpu,\n"
+            "                  native_gpu_power_result.cx_gdscr, native_gpu_power_result.cc_smmu,\n"
+            "                  native_gpu_power_result.smr_valid, native_gpu_gmu_context.step,\n"
+            "                  unsigned(native_gpu_gmu_context.status), native_gpu_gmu_clock_on.step,\n"
+            "                  native_gpu_gmu_clock_on.failed, native_gpu_gmu_state[0], native_gpu_gmu_state[1],\n"
+            "                  native_gpu_gmu_state[2], native_gpu_gmu_state[3], gColdResult.load.phase,\n"
+            "                  gColdResult.protocol_status, gMetalStage, unsigned(gMetalStatus),\n"
+            "                  native_adreno_io_coherent);\n"
+            "            IOSleep(10000);\n"
+            "        }\n"
+            "    }\n"
+            "}",
+        ),
     ]
     for old, new in replacements:
         if old not in probe:
             raise SystemExit(f"GpuPowerProbe.cpp anchor missing: {old!r}")
         probe = probe.replace(old, new)
+    if "0x43050a01" in probe:
+        raise SystemExit("Leftover SM8550 0x43050a01 chip_id detected in SP11GpuPowerProbe.cpp!")
 
     # Guard any optional ThermalProbe/ThermalPolicy/BootLatency references if GpuPowerProbe uses other symbols
     probe_path = work_dir / "SP11GpuPowerProbe.cpp"
@@ -493,6 +557,9 @@ def main() -> None:
     subprocess.run(["xcrun", "ar", "rcs", archive, *objects], check=True)
 
     # Build and merge the audited macOS 27.3 AGXAccelerator (IOAccelerator) class into libAdreno740.a.
+    tree_adreno = ROOT / "drivers/Adreno740"
+    if not tree_adreno.exists() and (UNIXNU / "drivers/Adreno740").is_dir():
+        tree_adreno.symlink_to(UNIXNU / "drivers/Adreno740")
     accel_env = dict(
         os.environ,
         UNIXNU_XNU_ARCH="arm64e",
