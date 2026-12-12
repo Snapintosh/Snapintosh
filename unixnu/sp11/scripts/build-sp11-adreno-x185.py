@@ -382,6 +382,32 @@ int sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out)
         ),
         ("IOSleep(10000);", "IOSleep(2000);"),
         (
+            "    {unsigned owned = 0; PE_parse_boot_argn(\"gpu-owned-coherent\", &owned, sizeof owned); native_adreno_owned_coherent = owned ? 1 : 0;}",
+            "    {unsigned owned = 1; PE_parse_boot_argn(\"gpu-owned-coherent\", &owned, sizeof owned); native_adreno_owned_coherent = owned ? 1 : 0;}",
+        ),
+        (
+            "int timerRead(void *, uint32_t reg, uint32_t *value) {*value = gpuRd(reg); return 0;}\nconst NativeAdrenoTimeIo gTimerIo{nullptr, timerRead};",
+            "int timerRead(void *, uint32_t reg, uint32_t *value) {*value = gpuRd(reg); return 0;}\n"
+            "int gmuTimerRead(void *, uint32_t byteOff, uint32_t *value) {return gColdDevice.io.read32(gColdDevice.io.cookie, ShengGmuCore, byteOff, value);}\n"
+            "const NativeAdrenoTimeIo gTimerIo{nullptr, timerRead};\n"
+            "const NativeAdrenoTimeIo gGmuTimerIo{nullptr, gmuTimerRead};",
+        ),
+        (
+            "    const IOReturn timer = gTimer.attach(&gTimerIo, NativeAdrenoTimeCp);",
+            "    IOReturn timer = gTimer.attach(&gTimerIo, NativeAdrenoTimeCp);\n"
+            "    { uint64_t tProbe = 0; if (!timer && (gTimer.read(&tProbe) || tProbe == 0)) {\n"
+            "        gTimer.detach(); timer = gTimer.attach(&gGmuTimerIo, NativeAdrenoTimeGmu);\n"
+            "        IOLog(\"SP11GPU: CP_ALWAYS_ON_COUNTER=0, switched timer to GMU_ALWAYS_ON_COUNTER (rc=%x)\\n\", unsigned(timer));\n"
+            "    } }",
+        ),
+        (
+            "    if (d.report[0]) snprintf(boot_progress_ext_wide[0], sizeof boot_progress_ext_wide[0], \"R %.63s\", d.report);\n"
+            "    if (d.report2[0]) snprintf(boot_progress_ext_wide[1], sizeof boot_progress_ext_wide[1], \"%.63s\", d.report2);",
+            "    if (d.report[0]) { snprintf(boot_progress_ext_wide[0], sizeof boot_progress_ext_wide[0], \"R %.63s\", d.report); IOLog(\"SP11GPU[R1]: %s\\n\", d.report); }\n"
+            "    if (d.report2[0]) { snprintf(boot_progress_ext_wide[1], sizeof boot_progress_ext_wide[1], \"%.63s\", d.report2); IOLog(\"SP11GPU[R2]: %s\\n\", d.report2); }\n"
+            "    { uint64_t tNow = 0; (void)gTimer.read(&tNow); IOLog(\"SP11GPU[C]: %s own=%u io=%u clk=%llu\\n\", native_gpu_coherence_row, native_adreno_owned_coherent, native_adreno_io_coherent, (unsigned long long)tNow); }",
+        ),
+        (
             "    if (mode >= 5 && native_gpu_gmu_context.step == NativeAdrenoGmuContext::Ready && !native_gpu_gmu_context.status)\n"
             "        gmuPrerequisites(native_gpu_power_result);\n"
             "}",
