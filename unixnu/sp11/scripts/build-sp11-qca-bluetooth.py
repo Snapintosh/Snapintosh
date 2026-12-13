@@ -418,22 +418,33 @@ int resources() {
     if (!bt.dma) {
         bt.dma = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
             kernel_task, opts, kDmaBytes, 0x00000000FFFFF000ULL);
-        if (!bt.dma) bt.dma = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, opts, kDmaBytes, 4096);
+        if (!bt.dma) {
+            bt.dma = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+                kernel_task, opts, kDmaBytes, 0x0000000FFFFFF000ULL);
+        }
+        if (bt.dma && bt.dma->prepare() != kIOReturnSuccess) {
+            bt.dma->release();
+            bt.dma = nullptr;
+        }
     }
     if (!bt.dma) return -ENOMEM;
     IOByteCount contig = 0;
     uint64_t pa = bt.dma->getPhysicalSegment(0, &contig, kIOMemoryMapperNone);
-    if (!pa || contig < kDmaBytes) return -EIO;
+    if (!pa || contig < kDmaBytes || (pa + kDmaBytes - 1u) > 0x0000000FFFFFFFFFULL) return -EIO;
 
     // Configure apps_smmu bypass stream for QUP1 (SID 0x123) if apps_smmu is active.
+    // Fail closed if bypass configuration fails so GENI DMA never runs untranslated.
     AppsSmmuLock guard;
     if (guard.ready()) {
         struct smmu_io io = { nullptr, srd, swr };
         bt.domain = smmu_plan_bypass(&io, kQup1Sid, pa, kDmaBytes);
         const char *err = bt.domain.error ? bt.domain.error : smmu_configure_bypass(&io, &bt.domain, kQup1Sid);
-        if (err) printf("[sp11-bluetooth] apps_smmu QUP1 SID 0x%x note: %s (continuing)\n", kQup1Sid, err);
-        else printf("[sp11-bluetooth] apps_smmu bypass SID 0x%x slot=%u bank=%u pa=%llx\n",
-                    kQup1Sid, bt.domain.slot, bt.domain.bank, static_cast<unsigned long long>(pa));
+        if (err) {
+            printf("[sp11-bluetooth] apps_smmu QUP1 SID 0x%x bypass failed: %s (failing closed)\n", kQup1Sid, err);
+            return -EIO;
+        }
+        printf("[sp11-bluetooth] apps_smmu bypass SID 0x%x slot=%u bank=%u pa=%llx\n",
+               kQup1Sid, bt.domain.slot, bt.domain.bank, static_cast<unsigned long long>(pa));
     }
     bt.dma_address = pa;
     bt.resources = true;
@@ -482,10 +493,10 @@ int powerOn() {
     native_bluetooth_stats[14] = 2;
 
     // On SP11, UEFI leaves WCN_SW_EN (GPIO 214) HIGH and WCN7850 PMU supplies up.
-    // Never touch SM8550 RPMh/PMIC rails; simply verify WCN_SW_EN is HIGH.
+    // Never touch SM8550 RPMh/PMIC rails; accept either IN (bit 0) or OUT (bit 1) HIGH.
     uint32_t wcnSw = bt.tlmm.va[(kWcnSwEn * 4096u + 4u) / 4];
-    if (!(wcnSw & 1u)) {
-        printf("[sp11-bluetooth] WCN_SW_EN (GPIO %u) is LOW; refusing unsafe rail write\n", kWcnSwEn);
+    if ((wcnSw & 0x3u) == 0u) {
+        printf("[sp11-bluetooth] WCN_SW_EN (GPIO %u) is LOW (io=0x%x); refusing unsafe rail write\n", kWcnSwEn, wcnSw);
         return -ENODEV;
     }
     bt.powered = true; bt.gated = true;
@@ -581,9 +592,16 @@ void btWorker(void *, wait_result_t) {
     struct qbt_transport_ops transport = { nullptr, wake, requestPower };
     if (qbt_transport_init(&transport)) { native_bluetooth_stats[0] = 3; return; }
 
-    while (native_gpu_addon_stage < 1) waitUntil(nullptr, nowNs(nullptr) + 10000000ULL);
+    // Wait for NGPUADD2 Data overlay to finish staging firmware (stage 5 = mounted and visible), bounded to 60 s.
+    const uint64_t waitEnd = nowNs(nullptr) + 60000000000ULL;
+    while (native_gpu_addon_stage < 5 && nowNs(nullptr) < waitEnd)
+        waitUntil(nullptr, nowNs(nullptr) + 50000000ULL);
     int e = powerOn();
-    if (e) (void)powerOff();
+    if (e) {
+        printf("[sp11-bluetooth] powerOn failed at step=%llu err=%d addon_stage=%d\n",
+               static_cast<unsigned long long>(native_bluetooth_stats[14]), e, native_gpu_addon_stage);
+        (void)powerOff();
+    }
     powerResult(true, e);
 
     uint64_t closeAt = 0;

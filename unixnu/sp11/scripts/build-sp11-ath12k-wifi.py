@@ -74,6 +74,7 @@ extern "C" __attribute__((weak)) unsigned boot_cpu_kick(char *out, unsigned size
 namespace {
 
 // Verified Surface Pro 11 (Hamoa X1E80100) PCIe4 WCN7850 windows (hamoa.dtsi + live SP11):
+constexpr uint64_t kGccBase    = 0x0016B000ULL;  // GCC_PCIE_4_GDSC (+0x04), SLV_AXI (+0x1C), CFG_AHB (+0x34)
 constexpr uint64_t kParfBase   = 0x01C08000ULL;
 constexpr uint64_t kDbiBase    = 0x7C000000ULL;
 constexpr uint64_t kCfgBase    = 0x7C100000ULL;
@@ -97,14 +98,25 @@ bool mapWindow(Window &w, uint64_t base, uint64_t size) {
     return w.va != nullptr;
 }
 
-Window gParf, gDbiWin, gCfgWin, gBarWin;
+Window gGccWin, gParf, gDbiWin, gCfgWin, gBarWin;
 volatile uint32_t *gDbi = nullptr;
 volatile uint32_t *gCfg = nullptr;
 uint32_t gPcieCap = 0, gMsiCap = 0;
 
+struct WifiDiag {
+    uint32_t gdsc, slvAxi, cfgAhb;
+    uint32_t ltssm, epId, subsys;
+    uint64_t bar0;
+    uint32_t bhiOff, ee0;
+    int startRc, msiRc;
+    bool en0Up;
+} gDiag{};
+
 constexpr unsigned kArenaBlocks = 16384;
 struct Arena {
     IOBufferMemoryDescriptor *desc;
+    IOMemoryMap *extMap;
+    IOLock *lock;
     uint8_t *va;
     uint64_t iova;
     size_t bytes;
@@ -123,71 +135,195 @@ void pHalt() { for (;;) IOSleep(1000); }
 
 void pLog(int level, const char *line) {
     static uint64_t first = 0;
+    static uint32_t iologCount = 0;
     const uint64_t now = pNow();
     if (!first) first = now;
+    char clean[104];
+    size_t c = 0;
+    for (size_t k = 0; line[k] && c + 1 < sizeof(clean); ++k) {
+        const char ch = line[k];
+        if (ch == '\r' || ch == '\n') continue;
+        clean[c++] = ch;
+    }
+    clean[c] = '\0';
     const uint32_t i = __atomic_fetch_add(const_cast<uint32_t *>(&native_wifi_text_n), 1u, __ATOMIC_RELAXED) % 512u;
-    snprintf(native_wifi_text[i], sizeof(native_wifi_text[i]), "%u %d %.100s",
-             static_cast<uint32_t>(now - first), level, line);
+    snprintf(native_wifi_text[i], sizeof(native_wifi_text[i]), "%u %d %s",
+             static_cast<uint32_t>(now - first), level, clean);
     if (level <= 6) {
         const uint32_t j = __atomic_fetch_add(const_cast<uint32_t *>(&native_wifi_note_n), 1u, __ATOMIC_RELAXED) % 128u;
         memcpy(native_wifi_note[j], native_wifi_text[i], sizeof(native_wifi_note[j]));
     }
-    if (level <= 5) IOLog("SP11Wifi: %s\n", line);
+    if (level <= 5 || (level == 6 && __atomic_fetch_add(&iologCount, 1u, __ATOMIC_RELAXED) < 80u)) {
+        IOLog("SP11Wifi: %s\n", clean);
+    }
+}
+
+bool arenaCarveLow32(size_t wantBytes) {
+    IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
+    if (!chosen) return false;
+    OSData *table = OSDynamicCast(OSData, chosen->getProperty("darwinboot-memory-outside"));
+    if (!table || table->getLength() < 16u) { chosen->release(); return false; }
+    const unsigned nPairs = table->getLength() / 16u;
+    const uint8_t *raw = static_cast<const uint8_t *>(table->getBytesNoCopy());
+    if (!raw) { chosen->release(); return false; }
+
+    // Linux ath12k sets dma_set_coherent_mask(dev, DMA_BIT_MASK(32)): WCN7850's M3/Q6
+    // requires <4 GiB physical addresses for coherent QMI target_mem & m3.bin buffers.
+    // Carve from DarwinBoot's free <4 GiB EfiConventionalMemory runs (preferring SP11's
+    // verified [0xA0000000, 0xD4000000] region where Q1N1 Gate X12c passed).
+    constexpr uint64_t kAlign = 0x200000ULL;  // 2 MiB alignment
+    const struct { uint64_t lo, hi; } windows[] = {
+        { 0xA0000000ULL, 0xD4000000ULL },
+        { 0x80000000ULL, 0xFFFFF000ULL },
+    };
+    uint64_t bestPa = 0;
+    unsigned bestIdx = nPairs;
+    for (const auto &w : windows) {
+        for (unsigned i = 0; i < nPairs; ++i) {
+            uint64_t base = 0, size = 0;
+            memcpy(&base, raw + i * 16u, 8);
+            memcpy(&size, raw + i * 16u + 8u, 8);
+            if (!size || base > UINT64_MAX - size) continue;
+            uint64_t lo = (base > w.lo) ? base : w.lo;
+            uint64_t hi = (base + size < w.hi) ? (base + size) : w.hi;
+            if (hi <= lo) continue;
+            uint64_t aligned = (lo + kAlign - 1ULL) & ~(kAlign - 1ULL);
+            if (aligned < hi && (hi - aligned) >= wantBytes) {
+                bestPa = aligned;
+                bestIdx = i;
+                break;
+            }
+        }
+        if (bestPa) break;
+    }
+    if (!bestPa) { chosen->release(); return false; }
+
+    IODeviceMemory *mem = IODeviceMemory::withRange(bestPa, wantBytes);
+    // VM_WIMG_COPYBACK maps <4 GiB outside DRAM as Normal Write-Back Cacheable (hardware
+    // coherent with Hamoa PCIe4 dma-coherent, supporting unaligned CPU memcpy).
+    IOMemoryMap *map = mem ? mem->map(kIOMapAnywhere | kIOMapCopybackCache) : nullptr;
+    if (mem) mem->release();
+    if (!map || !map->getVirtualAddress()) {
+        if (map) map->release();
+        chosen->release();
+        return false;
+    }
+
+    // Update /chosen/darwinboot-memory-outside to remove the carved slice so no later
+    // consumer can alias these physical pages.
+    if (OSData *updated = OSData::withBytes(raw, table->getLength())) {
+        uint8_t *dst = static_cast<uint8_t *>(const_cast<void *>(updated->getBytesNoCopy()));
+        if (dst) {
+            uint64_t base = 0, size = 0;
+            memcpy(&base, dst + bestIdx * 16u, 8);
+            memcpy(&size, dst + bestIdx * 16u + 8u, 8);
+            const uint64_t end = base + size;
+            const uint64_t carveEnd = bestPa + wantBytes;
+            const uint64_t headSz = (bestPa > base) ? (bestPa - base) : 0;
+            const uint64_t tailSz = (end > carveEnd) ? (end - carveEnd) : 0;
+            if (tailSz >= headSz) {
+                memcpy(dst + bestIdx * 16u, &carveEnd, 8);
+                memcpy(dst + bestIdx * 16u + 8u, &tailSz, 8);
+            } else {
+                memcpy(dst + bestIdx * 16u, &base, 8);
+                memcpy(dst + bestIdx * 16u + 8u, &headSz, 8);
+            }
+            chosen->setProperty("darwinboot-memory-outside", updated);
+        }
+        updated->release();
+    }
+    chosen->release();
+
+    gArena.extMap = map;
+    gArena.va = reinterpret_cast<uint8_t *>(map->getVirtualAddress());
+    gArena.iova = bestPa;
+    gArena.bytes = wantBytes;
+    return true;
 }
 
 bool arenaInit() {
-    if (gArena.desc && gArena.blocks) return true;
-    // Hamoa pcie4 is dma-coherent direct physical DMA and WCN7850 uses 36-bit DMA
-    // (ATH12K_PCI_DMA_MASK = 36). Prefer <4 GiB if free, otherwise allocate in
-    // Hamoa's 36-bit high DRAM window (0x8_8000_0000..0xF_FFFF_FFFF).
-    const struct { size_t sz; mach_vm_address_t mask; } plans[] = {
-        { 32u * 1024u * 1024u, 0x00000000FFFFF000ULL },
-        { 32u * 1024u * 1024u, 0x0000000FFFFFF000ULL },
-        { 16u * 1024u * 1024u, 0x0000000FFFFFF000ULL },
-        {  8u * 1024u * 1024u, 0x0000000FFFFFF000ULL },
-    };
-    const IOOptionBits opts = static_cast<IOOptionBits>(kIODirectionInOut) |
-                              static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) |
-                              static_cast<IOOptionBits>(kIOMemoryMapperNone);
-    for (const auto &pl : plans) {
-        IOBufferMemoryDescriptor *d = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
-            kernel_task, opts, pl.sz, pl.mask);
-        if (!d) continue;
-        IOByteCount segLen = 0;
-        uint64_t pa = d->getPhysicalSegment(0, &segLen, kIOMemoryMapperNone);
-        if (pa && segLen >= pl.sz && d->getBytesNoCopy()) {
-            gArena.desc = d;
-            gArena.va = static_cast<uint8_t *>(d->getBytesNoCopy());
-            gArena.iova = pa;
-            gArena.bytes = pl.sz;
-            break;
-        }
-        d->release();
+    if ((gArena.desc || gArena.extMap) && gArena.blocks && gArena.lock) return true;
+    // First try carving a <4 GiB 2 MiB-aligned Normal Write-Back arena from DarwinBoot's
+    // free low DRAM bank (satisfies ath12k's 32-bit coherent DMA mask for WCN7850 Q6/M3).
+    const size_t lowSizes[] = { 64u * 1024u * 1024u, 48u * 1024u * 1024u, 32u * 1024u * 1024u };
+    for (size_t sz : lowSizes) {
+        if (arenaCarveLow32(sz)) break;
     }
-    if (!gArena.desc) return false;
+    // Fallback to XNU's managed DRAM (36-bit high bank) if no <4 GiB outside run fits.
+    if (!gArena.extMap) {
+        const struct { size_t sz; mach_vm_address_t mask; } plans[] = {
+            { 64u * 1024u * 1024u, 0x00000000FFE00000ULL },
+            { 64u * 1024u * 1024u, 0x0000000FFFE00000ULL },
+            { 64u * 1024u * 1024u, 0x0000000FFFFFF000ULL },
+            { 48u * 1024u * 1024u, 0x0000000FFFFFF000ULL },
+            { 32u * 1024u * 1024u, 0x0000000FFFFFF000ULL },
+            { 16u * 1024u * 1024u, 0x0000000FFFFFF000ULL },
+        };
+        const IOOptionBits opts = static_cast<IOOptionBits>(kIODirectionInOut) |
+                                  static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) |
+                                  static_cast<IOOptionBits>(kIOMemoryMapperNone);
+        for (const auto &pl : plans) {
+            IOBufferMemoryDescriptor *d = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+                kernel_task, opts, pl.sz, pl.mask);
+            if (!d) continue;
+            if (d->prepare() != kIOReturnSuccess) { d->release(); continue; }
+            IOByteCount segLen = 0;
+            uint64_t pa = d->getPhysicalSegment(0, &segLen, kIOMemoryMapperNone);
+            const uint64_t endPa = (pa && segLen >= pl.sz) ? (pa + pl.sz - 1u) : UINT64_MAX;
+            if (pa && segLen >= pl.sz && endPa <= 0x0000000FFFFFFFFFULL && d->getBytesNoCopy()) {
+                gArena.desc = d;
+                gArena.va = static_cast<uint8_t *>(d->getBytesNoCopy());
+                gArena.iova = pa;
+                gArena.bytes = pl.sz;
+                break;
+            }
+            d->complete();
+            d->release();
+        }
+    }
+    if (!gArena.desc && !gArena.extMap) return false;
+    gArena.lock = IOLockAlloc();
     gArena.blocks = static_cast<Arena::Block *>(IOMallocData(kArenaBlocks * sizeof(Arena::Block)));
-    if (!gArena.blocks) return false;
+    if (!gArena.lock || !gArena.blocks) {
+        if (gArena.blocks) { IOFreeData(gArena.blocks, kArenaBlocks * sizeof(Arena::Block)); gArena.blocks = nullptr; }
+        if (gArena.lock) { IOLockFree(gArena.lock); gArena.lock = nullptr; }
+        if (gArena.desc) { gArena.desc->complete(); gArena.desc->release(); gArena.desc = nullptr; }
+        if (gArena.extMap) { gArena.extMap->release(); gArena.extMap = nullptr; }
+        return false;
+    }
     gArena.blocks[0] = { 4096u, static_cast<uint32_t>(gArena.bytes - 4096u), false };
     gArena.count = 1;
     gArena.used = gArena.peak = 4096u;
     gArena.failures = 0;
     bzero(gArena.va, gArena.bytes);
-    native_wifi_logf(5, "wifi: Hamoa PCIe4 coherent DMA arena pa=0x%llx bytes=%zu",
-                     static_cast<unsigned long long>(gArena.iova), gArena.bytes);
+    native_wifi_logf(5, "wifi: Hamoa PCIe4 coherent DMA arena pa=0x%llx bytes=%zu (%s)",
+                     static_cast<unsigned long long>(gArena.iova), gArena.bytes,
+                     gArena.extMap ? "low32-outside" : "xnu-desc");
     return true;
 }
 
 void *arenaAlloc(size_t n, uint64_t *bus) {
+    if (!gArena.lock || !gArena.blocks || !n || n > gArena.bytes) return nullptr;
     n = (n + 63u) & ~(size_t)63u;
     if (n >= 4096u) n = (n + 4095u) & ~(size_t)4095u;
-    uint32_t align = 64u;
-    if (n >= 4096u) { align = 4096u; while (align < n) align <<= 1; }
+    // WCN7850 BHI bootloader refuses 512 KiB SBL images (and QMI target_mem chunks)
+    // unless their actual physical bus address (gArena.iova + off) is aligned to
+    // the allocation size rounded up to a power of two (no 64 KiB cap).
+    uint64_t align = 64u;
+    if (n >= 4096u) {
+        align = 4096u;
+        while (align < n) align <<= 1;
+    }
+    IOLockLock(gArena.lock);
     for (unsigned i = 0; i < gArena.count; ++i) {
         Arena::Block &b = gArena.blocks[i];
         if (b.used) continue;
-        const uint32_t start = (b.off + align - 1u) & ~(align - 1u);
-        const uint32_t pad = start - b.off;
-        if (b.size < pad + n) continue;
+        const uint64_t busAddr = gArena.iova + b.off;
+        const uint64_t alignedBus = (busAddr + align - 1ULL) & ~(align - 1ULL);
+        const uint64_t pad64 = alignedBus - busAddr;
+        if (pad64 > b.size || static_cast<size_t>(b.size - pad64) < n) continue;
+        const uint32_t pad = static_cast<uint32_t>(pad64);
+        const uint32_t start = b.off + pad;
         const bool tail = b.size > pad + n;
         const unsigned extra = (pad ? 1u : 0u) + (tail ? 1u : 0u);
         if (gArena.count + extra > kArenaBlocks) continue;
@@ -201,17 +337,30 @@ void *arenaAlloc(size_t n, uint64_t *bus) {
         uint8_t *p = gArena.va + start;
         gArena.used += n;
         if (gArena.used > gArena.peak) gArena.peak = gArena.used;
+        IOLockUnlock(gArena.lock);
         bzero(p, n);
-        if (bus) *bus = gArena.iova + start;
+        if (bus) *bus = alignedBus;
         return p;
     }
     ++gArena.failures;
+    uint32_t freeTotal = 0, freeMax = 0;
+    for (unsigned i = 0; i < gArena.count; ++i) {
+        if (!gArena.blocks[i].used) {
+            freeTotal += gArena.blocks[i].size;
+            if (gArena.blocks[i].size > freeMax) freeMax = gArena.blocks[i].size;
+        }
+    }
+    IOLockUnlock(gArena.lock);
+    native_wifi_logf(3, "dma window full: want=%zu align=%llu free=%u max=%u fails=%u",
+                     n, static_cast<unsigned long long>(align), freeTotal, freeMax, gArena.failures);
     return nullptr;
 }
 
 void arenaFree(void *p) {
-    if (!p || static_cast<uint8_t *>(p) < gArena.va || static_cast<uint8_t *>(p) >= gArena.va + gArena.bytes) return;
+    if (!gArena.lock || !gArena.blocks || !p ||
+        static_cast<uint8_t *>(p) < gArena.va || static_cast<uint8_t *>(p) >= gArena.va + gArena.bytes) return;
     const uint32_t off = static_cast<uint32_t>(static_cast<uint8_t *>(p) - gArena.va);
+    IOLockLock(gArena.lock);
     for (unsigned i = 0; i < gArena.count; ++i) {
         if (gArena.blocks[i].off != off || !gArena.blocks[i].used) continue;
         gArena.used -= gArena.blocks[i].size;
@@ -226,8 +375,10 @@ void arenaFree(void *p) {
             memmove(&gArena.blocks[i], &gArena.blocks[i + 1], (gArena.count - i - 1) * sizeof(Arena::Block));
             --gArena.count;
         }
+        IOLockUnlock(gArena.lock);
         return;
     }
+    IOLockUnlock(gArena.lock);
 }
 
 void *hAlloc(size_t n) {
@@ -357,12 +508,29 @@ int pMsiTarget(uint32_t *lo, uint32_t *hi, uint32_t *data) {
     return 0;
 }
 
-volatile uint32_t gMsiPending = 0, gMsiWake = 0, gMsiCount = 0;
+volatile uint32_t gMsiPending = 0, gMsiWake = 0, gMsiCount = 0, gMsiSeenBits = 0;
+volatile uint32_t gCtlOpens = 0, gCtlActive = 0;
 bool gMsiAttached = false;
+bool gMsiActive = false;
+bool gForcePoll = false;
 
 void pPoll() {
-    nw_wifi_irq_mode(gMsiAttached);
-    const uint32_t pending = __atomic_exchange_n(&gMsiPending, 0u, __ATOMIC_ACQ_REL);
+    if (!gMsiActive && gMsiAttached && !gForcePoll &&
+        __atomic_load_n(&gMsiCount, __ATOMIC_ACQUIRE) >= 4u) {
+        gMsiActive = true;
+    }
+    nw_wifi_irq_mode(gMsiActive);
+    uint32_t pending = __atomic_exchange_n(&gMsiPending, 0u, __ATOMIC_ACQ_REL);
+    /* Drain any DesignWare iMSI status bits directly in case an edge was coalesced before promotion. */
+    if (gDbi) {
+        const uint32_t raw = gDbi[kMsiStatus0 / 4];
+        if (raw) {
+            gDbi[kMsiStatus0 / 4] = raw;
+            __asm__ volatile("dsb sy" ::: "memory");
+            __atomic_fetch_or(&gMsiSeenBits, raw, __ATOMIC_RELEASE);
+            pending |= raw;
+        }
+    }
     if (pending) nw_wifi_irq_pending(pending);
     nw_wifi_poll();
 }
@@ -370,17 +538,20 @@ void pPoll() {
 void msiIrq(void *) {
     const uint32_t status = gDbi[kMsiStatus0 / 4];
     if (status) { gDbi[kMsiStatus0 / 4] = status; __asm__ volatile("dsb sy" ::: "memory"); }
-    gMsiCount = gMsiCount + 1;
+    __atomic_fetch_add(const_cast<uint32_t *>(&gMsiCount), 1u, __ATOMIC_RELEASE);
     __atomic_fetch_or(&gMsiPending, status, __ATOMIC_RELEASE);
+    if (status) __atomic_fetch_or(&gMsiSeenBits, status, __ATOMIC_RELEASE);
     static uint32_t empty = 0;
     empty = status ? 0 : empty + 1;
-    if (empty > 100000u) { gDbi[kMsiEnable0 / 4] = 0; gMsiAttached = false; }
+    if (empty > 100000u) { gDbi[kMsiEnable0 / 4] = 0; gMsiAttached = false; gMsiActive = false; }
     __atomic_store_n(&gMsiWake, 1u, __ATOMIC_RELEASE);
     thread_wakeup(event_t(&gMsiWake));
 }
 
 int msiAttach() {
     if (!armcpu_spi_attach || !gDbi) return -78;
+    gDbi[kMsiEnable0 / 4] = 0u;
+    gDbi[kMsiStatus0 / 4] = 0xffffffffu;
     gDbi[kMsiAddrLo / 4] = static_cast<uint32_t>(gArena.iova);
     gDbi[kMsiAddrHi / 4] = static_cast<uint32_t>(gArena.iova >> 32);
     gDbi[kMsiMask0 / 4] = 0;
@@ -388,7 +559,102 @@ int msiAttach() {
     __asm__ volatile("dsb sy" ::: "memory");
     const int rc = armcpu_spi_attach(32u + kMsiSpi, false, msiIrq, nullptr, nullptr, nullptr);
     gMsiAttached = (rc == 0);
+    gMsiActive = false;
     return rc;
+}
+
+void publishStatus(const char *phase) {
+    IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
+    if (!chosen) return;
+    char status[256];
+    const uint32_t msiCnt = __atomic_load_n(&gMsiCount, __ATOMIC_ACQUIRE);
+    const uint32_t msiBits = __atomic_load_n(&gMsiSeenBits, __ATOMIC_ACQUIRE);
+    const uint32_t ctlUp = __atomic_load_n(&gCtlActive, __ATOMIC_ACQUIRE);
+    const uint32_t ctlOpens = __atomic_load_n(&gCtlOpens, __ATOMIC_ACQUIRE);
+    snprintf(status, sizeof(status),
+             "phase=%s gdsc=%08x ltssm=%08x id=%08x sub=%08x bar0=%llx bhi=%x ee=%u "
+             "arena=%llx/%zuM used=%zuK peak=%zuK fail=%u rc=%d stage=%u scans=%u bss=%u "
+             "frames=%u msi=%d/%u/%s/%08x ctl=%u/%u en0=%u",
+             phase, gDiag.gdsc, gDiag.ltssm, gDiag.epId, gDiag.subsys,
+             static_cast<unsigned long long>(gDiag.bar0), gDiag.bhiOff, gDiag.ee0,
+             static_cast<unsigned long long>(gArena.iova), gArena.bytes >> 20,
+             gArena.used >> 10, gArena.peak >> 10, gArena.failures,
+             gDiag.startRc, nw_wifi_stats.stage, nw_wifi_stats.scans, nw_wifi_stats.bss_seen,
+             nw_wifi_stats.frames, gDiag.msiRc, msiCnt,
+             gMsiActive ? "irq" : (gMsiAttached ? "poll+msi" : "poll"),
+             msiBits, ctlOpens, ctlUp, gDiag.en0Up ? 1u : 0u);
+    chosen->setProperty("SP11WifiStatus", status);
+
+    const uint32_t total = __atomic_load_n(const_cast<uint32_t *>(&native_wifi_note_n), __ATOMIC_ACQUIRE);
+    if (total > 0u) {
+        char logBuf[1536];
+        size_t pos = 0;
+        const uint32_t show = total < 16u ? total : 16u;
+        const uint32_t first = total - show;
+        for (uint32_t k = 0; k < show && pos + 8u < sizeof(logBuf); ++k) {
+            const char *entry = native_wifi_note[(first + k) % 128u];
+            if (!entry[0]) continue;
+            const int w = snprintf(logBuf + pos, sizeof(logBuf) - pos, "%s%s", pos ? " | " : "", entry);
+            if (w <= 0) break;
+            pos += (static_cast<size_t>(w) < sizeof(logBuf) - pos) ? static_cast<size_t>(w) : (sizeof(logBuf) - pos - 1u);
+        }
+        logBuf[pos] = '\0';
+        chosen->setProperty("SP11WifiLog", logBuf);
+    }
+
+    // If WCN7850 entered RDDM (EXECENV == 4), scan BHIe RDDM buffers once for firmware assert text.
+    static bool rddmDone = false;
+    if (!rddmDone && gBarWin.va && gArena.va && gDiag.bhiOff > 0u && gDiag.bhiOff < 0x1000u) {
+        const uint32_t curEe = gBarWin.va[(gDiag.bhiOff + 0x28u) / 4];
+        const uint32_t bhie = gBarWin.va[0x2Cu / 4];
+        if (curEe == 4u && bhie > 0u && bhie < 0x1000u && (bhie & 3u) == 0u) {
+            const uint32_t rStatus = gBarWin.va[(bhie + 0x78u) / 4];
+            if ((rStatus >> 30) >= 2u) {
+                rddmDone = true;
+                const uint64_t vec = gBarWin.va[(bhie + 0x60u) / 4] |
+                                     (static_cast<uint64_t>(gBarWin.va[(bhie + 0x64u) / 4]) << 32);
+                const uint32_t vecBytes = gBarWin.va[(bhie + 0x68u) / 4];
+                char rbuf[1024];
+                size_t rpos = static_cast<size_t>(snprintf(rbuf, sizeof(rbuf),
+                    "ee=%u bhie_st=%08x vec=%llx/%u", curEe, rStatus,
+                    static_cast<unsigned long long>(vec), vecBytes));
+                if (vec >= gArena.iova && vec + vecBytes <= gArena.iova + gArena.bytes && (rStatus >> 30) == 2u) {
+                    const uint8_t *tbl = gArena.va + (vec - gArena.iova);
+                    unsigned found = 0;
+                    for (uint32_t e = 0; e + 16u <= vecBytes && found < 8u && rpos + 32u < sizeof(rbuf); e += 16u) {
+                        uint64_t sa = 0, ss = 0;
+                        memcpy(&sa, tbl + e, 8);
+                        memcpy(&ss, tbl + e + 8u, 8);
+                        if (sa < gArena.iova || sa + ss > gArena.iova + gArena.bytes) continue;
+                        const uint8_t *seg = gArena.va + (sa - gArena.iova);
+                        for (uint64_t i = 0; i < ss && found < 8u && rpos + 32u < sizeof(rbuf);) {
+                            if (seg[i] < 0x20u || seg[i] >= 0x7fu) { ++i; continue; }
+                            uint64_t j = i;
+                            while (j < ss && seg[j] >= 0x20u && seg[j] < 0x7fu && j - i < 120u) ++j;
+                            const size_t n = static_cast<size_t>(j - i);
+                            bool interesting = false, hasPct = false;
+                            for (size_t k = 0; k < n; ++k) {
+                                if (seg[i + k] == '%') hasPct = true;
+                                if (k + 3u < n && seg[i + k] == '.' && seg[i + k + 1u] == 'c' &&
+                                    seg[i + k + 2u] == ':' && seg[i + k + 3u] >= '0' && seg[i + k + 3u] <= '9') interesting = true;
+                                if (k + 5u <= n && (!memcmp(seg + i + k, "SSERT", 5) || !memcmp(seg + i + k, "FATAL", 5))) interesting = true;
+                            }
+                            if (n >= 10u && interesting && !hasPct) {
+                                const size_t take = n < 96u ? n : 96u;
+                                const int w = snprintf(rbuf + rpos, sizeof(rbuf) - rpos, " | %.*s",
+                                                       static_cast<int>(take), reinterpret_cast<const char *>(seg + i));
+                                if (w > 0) rpos += (static_cast<size_t>(w) < sizeof(rbuf) - rpos) ? static_cast<size_t>(w) : (sizeof(rbuf) - rpos - 1u);
+                                ++found;
+                            }
+                            i = j;
+                        }
+                    }
+                }
+                chosen->setProperty("SP11WifiRddm", rbuf);
+            }
+        }
+    }
+    chosen->release();
 }
 
 void msiWait(unsigned ms) {
@@ -421,6 +687,8 @@ errno_t controlConnect(kern_ctl_ref, sockaddr_ctl *addr, void **info) {
     if (s) { IOFree(owner, sizeof(*owner)); return controlError(s); }
     owner->unit = addr->sc_unit;
     IOLockLock(gControlLock); gControlClient = owner; IOLockUnlock(gControlLock);
+    __atomic_fetch_add(const_cast<uint32_t *>(&gCtlOpens), 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gCtlActive, 1u, __ATOMIC_RELEASE);
     *info = owner;
     return 0;
 }
@@ -428,7 +696,12 @@ errno_t controlDisconnect(kern_ctl_ref, uint32_t, void *info) {
     if (!info) return 0;
     auto *owner = static_cast<ControlClient *>(info);
     nw_wifi_control_detach(owner->session);
-    IOLockLock(gControlLock); if (gControlClient == owner) gControlClient = nullptr; IOLockUnlock(gControlLock);
+    IOLockLock(gControlLock);
+    if (gControlClient == owner) {
+        gControlClient = nullptr;
+        __atomic_store_n(&gCtlActive, 0u, __ATOMIC_RELEASE);
+    }
+    IOLockUnlock(gControlLock);
     IOFree(owner, sizeof(*owner));
     return 0;
 }
@@ -485,24 +758,71 @@ int controlStart() {
 
 void wifiWorker(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "sp11-wifi");
-    unsigned mode = 0;
+    unsigned mode = 0, forcePoll = 0;
     PE_parse_boot_argn("wifi", &mode, sizeof(mode));
+    PE_parse_boot_argn("wifi-poll", &forcePoll, sizeof(forcePoll));
+    gForcePoll = (forcePoll != 0u);
 
     publishMac();
-    if (!mapWindow(gParf, kParfBase, 0x3000u) ||
+    if (!mapWindow(gGccWin, kGccBase, 0x1000u) ||
+        !mapWindow(gParf, kParfBase, 0x3000u) ||
         !mapWindow(gDbiWin, kDbiBase, 0x1000u) ||
         !mapWindow(gCfgWin, kCfgBase, 0x1000u)) {
         native_wifi_stats[0] = static_cast<uint32_t>(-1);
-        pLog(3, "failed to map Hamoa PCIe4 PARF/DBI/CONFIG windows");
+        pLog(3, "failed to map Hamoa PCIe4 GCC/PARF/DBI/CONFIG windows");
+        publishStatus("map-fail");
         return;
     }
+    // Fail closed if GCC_PCIE_4_GDSC PWR_ON (bit 31) is clear or CFG_AHB/SLV_AXI CLK_OFF (bit 31) is set.
+    gDiag.gdsc = gGccWin.va[0x04 / 4];
+    gDiag.slvAxi = gGccWin.va[0x1C / 4];
+    gDiag.cfgAhb = gGccWin.va[0x34 / 4];
+    if ((gDiag.gdsc & 0x80000000u) == 0u ||
+        (gDiag.slvAxi & 0x80000000u) != 0u ||
+        (gDiag.cfgAhb & 0x80000000u) != 0u) {
+        native_wifi_stats[0] = static_cast<uint32_t>(-15);
+        native_wifi_logf(3, "PCIe4 GCC gate off (gdsc=%08x slv=%08x cfg=%08x)",
+                         gDiag.gdsc, gDiag.slvAxi, gDiag.cfgAhb);
+        publishStatus("gcc-fail");
+        return;
+    }
+
     gDbi = gDbiWin.va;
     gCfg = gCfgWin.va;
-    native_wifi_stats[6] = gParf.va[kParfLtssm / 4];
+    gDiag.ltssm = gParf.va[kParfLtssm / 4];
+    native_wifi_stats[6] = gDiag.ltssm;
     native_wifi_stats[7] = gDbi[0];
-    if ((native_wifi_stats[6] & 0x3Fu) != 0x11u) {
+    if ((gDiag.ltssm & 0x3Fu) != 0x11u) {
         native_wifi_stats[0] = static_cast<uint32_t>(-16);
-        native_wifi_logf(3, "PCIe4 link not in L0 (LTSSM=0x%08x)", native_wifi_stats[6]);
+        native_wifi_logf(3, "PCIe4 link not in L0 (LTSSM=0x%08x)", gDiag.ltssm);
+        publishStatus("ltssm-fail");
+        return;
+    }
+
+    uint32_t epId = gCfg[0];
+    gDiag.epId = epId;
+    gDiag.subsys = gCfg[0x2C / 4];
+    native_wifi_stats[15] = epId;
+    if (epId != kWcn7850Id) {
+        native_wifi_stats[0] = static_cast<uint32_t>(-17);
+        native_wifi_logf(3, "unexpected PCIe4 endpoint ID 0x%08x (want 0x%08x)", epId, kWcn7850Id);
+        publishStatus("epid-fail");
+        return;
+    }
+
+    uint32_t barLo = gCfg[0x10 / 4];
+    uint32_t barHi = ((barLo & 0x6u) == 0x4u) ? gCfg[0x14 / 4] : 0u;
+    uint64_t bar0 = (static_cast<uint64_t>(barHi) << 32) | static_cast<uint64_t>(barLo & ~0xFu);
+    gDiag.bar0 = bar0;
+    native_wifi_ep[2] = static_cast<uint32_t>(bar0);
+    native_wifi_ep[3] = gCfg[1];
+    native_wifi_stats[0] = 17u;
+
+    /* wifi=1 is strictly read-only: stop before any D0/BAR/Command register writes. */
+    if (mode < 2u) {
+        native_wifi_logf(5, "WCN7850 read-only probe passed (id=%08x sub=%08x bar0=0x%llx)",
+                         epId, gDiag.subsys, static_cast<unsigned long long>(bar0));
+        publishStatus("ro-ok");
         return;
     }
 
@@ -511,45 +831,43 @@ void wifiWorker(void *, wait_result_t) {
     __asm__ volatile("dsb sy" ::: "memory");
     wakePciFnD0(gCfg);
 
-    uint32_t epId = gCfg[0];
-    native_wifi_stats[15] = epId;
-    if (epId != kWcn7850Id) {
-        native_wifi_stats[0] = static_cast<uint32_t>(-17);
-        native_wifi_logf(3, "unexpected PCIe4 endpoint ID 0x%08x (want 0x%08x)", epId, kWcn7850Id);
-        return;
-    }
-
-    uint32_t barLo = gCfg[0x10 / 4];
-    uint32_t barHi = ((barLo & 0x6u) == 0x4u) ? gCfg[0x14 / 4] : 0u;
-    uint64_t bar0 = (static_cast<uint64_t>(barHi) << 32) | static_cast<uint64_t>(barLo & ~0xFu);
     if (!bar0) {
         bar0 = kDefBar0;
         gCfg[0x10 / 4] = static_cast<uint32_t>(bar0);
         if ((barLo & 0x6u) == 0x4u) gCfg[0x14 / 4] = 0;
     }
-    gCfg[1] = (gCfg[1] & 0xffffu) | 0x0006u;
+    gDiag.bar0 = bar0;
+    gCfg[1] = (gCfg[1] & 0xffffu) | 0x0406u;
     __asm__ volatile("dsb sy" ::: "memory");
     native_wifi_ep[2] = static_cast<uint32_t>(bar0);
     native_wifi_ep[3] = gCfg[1];
-    native_wifi_stats[0] = 17u;
-
-    if (mode < 2u) {
-        native_wifi_logf(5, "WCN7850 read-only probe passed (id=%08x bar0=0x%llx)", epId, static_cast<unsigned long long>(bar0));
-        return;
-    }
     if (!mapWindow(gBarWin, bar0, kBar0Span)) {
         native_wifi_mhi[0] = static_cast<uint32_t>(-10);
+        publishStatus("bar-map-fail");
         return;
     }
+    const uint32_t bhiOff = gBarWin.va[0x28 / 4];  // MHI_BHIOFF
+    gDiag.bhiOff = bhiOff;
+    if (bhiOff == 0xFFFFFFFFu || bhiOff == 0u || bhiOff >= 0x1000u) {
+        native_wifi_mhi[0] = static_cast<uint32_t>(-13);
+        native_wifi_logf(3, "WCN7850 BAR0 0x%llx invalid BHIOFF=0x%08x",
+                         static_cast<unsigned long long>(bar0), bhiOff);
+        publishStatus("bar-fail");
+        return;
+    }
+    gDiag.ee0 = gBarWin.va[(bhiOff + 0x28u) / 4];
     if (!arenaInit()) {
         native_wifi_mhi[0] = static_cast<uint32_t>(-11);
         pLog(3, "failed to allocate contiguous DMA arena");
+        publishStatus("arena-fail");
         return;
     }
     if (!findCaps()) {
         native_wifi_mhi[0] = static_cast<uint32_t>(-12);
+        publishStatus("caps-fail");
         return;
     }
+    publishStatus("fw-wait");
 
     // Wait for NGPUADD2 Data overlay so firmware/ath12k/WCN7850/hw2.0/amss.bin is available.
     const uint8_t *probeImg = nullptr; size_t probeSz = 0;
@@ -561,6 +879,7 @@ void wifiWorker(void *, wait_result_t) {
     if (!fwReady) {
         native_wifi_mhi[0] = static_cast<uint32_t>(-2);
         native_wifi_logf(3, "WCN7850 firmware unavailable at %s", SHENG_WIFI_FIRMWARE_ROOT);
+        publishStatus("fw-fail");
         return;
     }
 
@@ -582,33 +901,59 @@ void wifiWorker(void *, wait_result_t) {
     board.map_phys = nullptr;
     PE_parse_boot_argn("log-wifi", &board.diagnostics, sizeof(board.diagnostics));
 
-    (void)controlStart();
+    // Match sheng-ref WifiProbe: keep MSI disabled during nw_wifi_start so firmware bring-up
+    // runs strictly polled, then attach DesignWare iMSI cleanly after MHI is ready.
+    nw_wifi_irq_mode(false);
+
+    const int ctlRc = controlStart();
+    if (ctlRc != 0) {
+        native_wifi_logf(3, "controlStart failed rc=%d (continuing without userspace ctl)", ctlRc);
+    }
     native_wifi_mhi[0] = 20u;
+    publishStatus("starting");
     const int r = nw_wifi_start(&plat, &board);
+    gDiag.startRc = r;
     native_wifi_mhi[0] = r ? (0x80000000u | static_cast<uint32_t>(-r & 0xffff)) : 21u;
     if (r) {
         native_wifi_logf(3, "nw_wifi_start failed rc=%d", r);
+        publishStatus("start-fail");
         return;
     }
 
-    const int msiRc = msiAttach();
-    nw_wifi_irq_mode(gMsiAttached);
-    native_wifi_logf(5, "WCN7850 started (MSI SPI %u rc=%d)", kMsiSpi, msiRc);
+    gDiag.msiRc = msiAttach();
+    native_wifi_logf(5, "WCN7850 started (sub=%08x arena=0x%llx/%zuM MSI SPI %u rc=%d)",
+                     gDiag.subsys, static_cast<unsigned long long>(gArena.iova),
+                     gArena.bytes >> 20, kMsiSpi, gDiag.msiRc);
+    publishStatus("running");
 
     bool netDone = false;
+    bool msiPromotedLogged = false;
     uint64_t sliceStarted = pNowNs();
+    uint64_t nextStatusMs = pNow() + 2000ULL;
     for (uint64_t n = 0;; ++n) {
+        if (!gMsiActive && gMsiAttached && !gForcePoll &&
+            __atomic_load_n(&gMsiCount, __ATOMIC_ACQUIRE) >= 4u) {
+            gMsiActive = true;
+            nw_wifi_irq_mode(true);
+            if (!msiPromotedLogged) {
+                msiPromotedLogged = true;
+                native_wifi_logf(5, "WCN7850 promoted to DesignWare iMSI IRQ mode (count=%u)",
+                                 __atomic_load_n(&gMsiCount, __ATOMIC_ACQUIRE));
+            }
+        }
         const int busy = nw_wifi_step();
         if (!netDone && nw_wifi_stats.stage >= 4) {
             netDone = true;
+            gDiag.en0Up = true;
             struct nw_wifi_status st{};
             nw_wifi_status_get(&st);
             sheng_wifi_net_start(st.mac);
-            native_wifi_logf(5, "WCN7850 attached to en0 (%02x:%02x:%02x:%02x:%02x:%02x)",
+            native_wifi_logf(5, "WCN7850 requested en0 net attach (%02x:%02x:%02x:%02x:%02x:%02x)",
                              st.mac[0], st.mac[1], st.mac[2], st.mac[3], st.mac[4], st.mac[5]);
+            publishStatus("en0-up");
         }
         if (!busy) {
-            if (gMsiAttached) {
+            if (gMsiActive) {
                 const unsigned wait = nw_wifi_wait_ms(1000);
                 if (wait) msiWait(wait);
             } else {
@@ -621,6 +966,11 @@ void wifiWorker(void *, wait_result_t) {
         }
         if ((n & 63u) == 0u) {
             native_wifi_mhi[1] = nw_wifi_stats.stage | (nw_wifi_stats.scans << 8) | (nw_wifi_stats.bss_seen << 16);
+            const uint64_t nowMs = pNow();
+            if (nowMs >= nextStatusMs) {
+                nextStatusMs = nowMs + 2000ULL;
+                publishStatus(netDone ? "en0-up" : "running");
+            }
         }
     }
 }
