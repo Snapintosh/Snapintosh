@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: MIT
+# Override ArmDTPlatform::PMRegisterDevice to match AppleARMPE: attach devices to
+# their nearest gIOPowerPlane ancestor instead of flattening every driver under
+# IOPMrootDomain (fixes AppleUSB*XHCIPort suspending to U3 right after AddressDevice).
+diff --git a/ArmDTPlatform.cpp b/ArmDTPlatform.cpp
+index 317ce20..68f73b4 100644
+--- a/ArmDTPlatform.cpp
++++ b/ArmDTPlatform.cpp
+@@ -38,6 +38,7 @@ public:
+   const char *excludeList (void) override;
+   long getGMTTimeOfDay (void) override;
+   void setGMTTimeOfDay (long secs) override;
++  void PMRegisterDevice (IOService *theNub, IOService *theDevice) override;
+ private:
+   bool hasNVRAMProxy (IOService *provider);
+   bool createDeviceNubs (IOService *provider);
+@@ -147,6 +148,26 @@ const char *ArmDTPlatform::excludeList (void)
+   return "()";
+ }
+ 
++// Match AppleARMPE::PMRegisterDevice: attach the device to its nearest
++// power-managed ancestor in gIOPowerPlane instead of flattening every
++// driver directly under IOPMrootDomain. USB root ports rely on having
++// IOUSBHostDevice as a power child to stay in U0 during enumeration.
++void ArmDTPlatform::PMRegisterDevice (IOService *theNub, IOService *theDevice)
++{
++  if (theDevice == nullptr) {
++    return;
++  }
++  IOService *parent = theNub;
++  while (parent != nullptr) {
++    if (parent != theDevice && parent->inPlane (gIOPowerPlane)) {
++      parent->addPowerChild (theDevice);
++      return;
++    }
++    parent = parent->getProvider ();
++  }
++  IODTPlatformExpert::PMRegisterDevice (theNub, theDevice);
++}
++
+ bool ArmDTPlatform::hasNVRAMProxy (IOService *provider)
+ {
+   IORegistryEntry *chosen = provider->childFromPath ("chosen", gIODTPlane);

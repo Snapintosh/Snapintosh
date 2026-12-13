@@ -319,6 +319,18 @@ public:
     probe_src = OUT / "LegacyDisplayProbeSP11.cpp"
     probe_txt = (REF_PKG / "LegacyDisplayProbe.cpp").read_text(encoding="utf-8")
     probe_txt = probe_txt.replace("waitForMatchingService(matching,5000000000ULL)", "waitForMatchingService(matching,20000000000ULL)", 1)
+    old_rej = "else {native_legacy_swap_rejected_count=native_legacy_swap_rejected_count+1;recordRejectedSwap(reason,request,surface);}"
+    new_rej = (
+        "else {native_legacy_swap_rejected_count=native_legacy_swap_rejected_count+1;recordRejectedSwap(reason,request,surface);"
+        "if(native_legacy_swap_rejected_count<=3){printf(\"SP11SWAP-REJ#%u: rsn=%u fmt=0x%x %llux%llu p=%u str=%llu len=%llu sz=%ux%u\\n\","
+        "(unsigned)native_legacy_swap_rejected_count,reason,(unsigned)native_legacy_rej_surface[2],"
+        "(unsigned long long)native_legacy_rej_surface[0],(unsigned long long)native_legacy_rej_surface[1],"
+        "(unsigned)native_legacy_rej_surface[3],(unsigned long long)native_legacy_rej_surface[4],"
+        "(unsigned long long)native_legacy_rej_surface[6],(unsigned)native_legacy_rej_size[0],(unsigned)native_legacy_rej_size[1]);}}"
+    )
+    if old_rej not in probe_txt:
+        raise SystemExit("LegacyDisplayProbe.cpp rejection anchor changed")
+    probe_txt = probe_txt.replace(old_rej, new_rej, 1)
     probe_src.write_text(probe_txt, encoding="utf-8")
     compile_cpp(probe_src, OUT / "LegacyDisplayProbe.o")
     support = OUT / "SP11GuiSupport27.cpp"
@@ -487,7 +499,8 @@ void sheng_dpu_probe(void) {}
     compile_cpp(
         DEVICE / "drivers/sam-hid/SP11SamHidDevice.cpp",
         sam_hid_obj,
-        ("-I", str(hid_inc), "-idirafter", str(sdk_kernel), "-Wno-deprecated-declarations", "-Wno-overloaded-virtual"),
+        ("-I", str(hid_inc), "-I", str(DEVICE / "drivers/sam-hid"),
+         "-idirafter", str(sdk_kernel), "-Wno-deprecated-declarations", "-Wno-overloaded-virtual"),
     )
     hid_abi = json.loads((REF_SCRIPTS / f"hid-device-{BUILD}.json").read_text())
     hid_slots = [(int(t, 16), int(d, 16)) for t, d in hid_abi["slots"]]
@@ -499,15 +512,16 @@ void sheng_dpu_probe(void) {}
 
     hid_raw = sam_hid_obj.read_bytes()
     hid_syms = object_symbols(hid_raw)
-    vt_name = "__ZTV16SP11SamHidDevice"
-    hid_entries = object_vtable(hid_raw, hid_syms, vt_name, len(hid_slots))
-    require(all(hid_entries), f"{vt_name}: missing entries in {len(hid_slots)}-slot IOHIDDevice vtable")
-    slot_of = {}
-    for i, (name, word) in enumerate(hid_entries):
-        require((word >> 63) and ((word >> 48) & 1) and (((word >> 49) & 3) == 0) and (((word >> 32) & 0xFFFF) == hid_slots[i][1]),
-                f"{vt_name} slot {i} ({name}) PAC diversity mismatch")
-        if "11IOHIDDevice" in name:
-            slot_of[name] = i
+    vt_names = ("__ZTV16SP11SamHidDevice", "__ZTV21SP11SamTrackpadDevice")
+    slot_of: dict[str, int] = {}
+    for vt_name in vt_names:
+        hid_entries = object_vtable(hid_raw, hid_syms, vt_name, len(hid_slots))
+        require(all(hid_entries), f"{vt_name}: missing entries in {len(hid_slots)}-slot IOHIDDevice vtable")
+        for i, (name, word) in enumerate(hid_entries):
+            require((word >> 63) and ((word >> 48) & 1) and (((word >> 49) & 3) == 0) and (((word >> 32) & 0xFFFF) == hid_slots[i][1]),
+                    f"{vt_name} slot {i} ({name}) PAC diversity mismatch")
+            if "11IOHIDDevice" in name:
+                require(slot_of.setdefault(name, i) == i, f"{name}: inconsistent IOHIDDevice slot across vtables")
     for name in sorted({n for n, _, k in hid_syms if k == 1 and "11IOHIDDevice" in n} - set(hid_bindings)):
         if name in slot_of:
             slot = slot_of[name]
@@ -593,6 +607,117 @@ void sheng_dpu_probe(void) {}
     run([llvm / "llvm-objcopy", "--remove-section=__DATA,__mod_init_func",
          "--globalize-symbol=__GLOBAL__sub_I_ShengEthernet.cpp", eth_dir / "ShengEthernet.o", eth_late])
 
+    # 6. SP11UsbXhci (AppleUSBXHCI subclass for Hamoa usb_1_ss0@0x0A600000 & usb_1_ss1@0x0A800000)
+    usb_dir = OUT / "sp11-usb-xhci"
+    usb_dir.mkdir(exist_ok=True)
+    xhci_abi = json.loads((REF_SCRIPTS / f"usb-xhci-{BUILD}.json").read_text())
+    require(xhci_abi["kernelcache_sha256"] == abi["kernelcache_sha256"], "AppleUSBXHCI fixture mismatch")
+    xhci_slots = [(int(t, 16), int(d, 16)) for t, d in xhci_abi["slots"]]
+    xhci_methods = {int(k): v for k, v in xhci_abi["methods"].items()}
+    xhci_names = (
+        {int(k): v for k, v in xhci_abi["macros"].items()}
+        if "macros" in xhci_abi
+        else {188: "XHCI_DESIRED_POWER", 315: "XHCI_READ64", 317: "XHCI_WRITE64"}
+    )
+    # Expose slot 420 (write32(void*, uint32_t, uint32_t), PAC div 0xcf44) for doorbell TRB diagnostics/coherency.
+    if 420 in xhci_methods and xhci_slots[420][1] == 0xCF44:
+        xhci_methods[420] = {"name": "opaque420_7631", "returns": "void", "parameters": "void *,uint32_t,uint32_t"}
+        xhci_names[420] = "XHCI_WRITE32"
+    xhci_header = "// Generated from reviewed AppleUSBXHCI ABI fixture; opaque private storage only.\n#pragma once\n#include <IOKit/IOService.h>\n"
+    for slot_idx, macro in xhci_names.items():
+        xhci_header += f'#define {macro} {xhci_methods[slot_idx]["name"]}\n'
+    xhci_header += f"""class AppleUSBXHCI : public IOService {{
+ OSDeclareAbstractStructors(AppleUSBXHCI)
+ unsigned char originalPrivate[{xhci_abi['instance_size']}-sizeof(IOService)];
+public:
+ void free() override;
+ bool init(OSDictionary *properties=nullptr) override;
+ IOReturn setProperties(OSObject *) override;
+ bool didTerminate(IOService *,IOOptionBits,bool *) override;
+ void systemWillShutdown(IOOptionBits) override;
+ void registerService(IOOptionBits options=0) override;
+ bool start(IOService *) override;
+ void stop(IOService *) override;
+ bool open(IOService *,IOOptionBits options=0,void *arg=nullptr) override;
+ void close(IOService *,IOOptionBits options=0) override;
+ bool handleOpen(IOService *,IOOptionBits,void *) override;
+ void handleClose(IOService *,IOOptionBits) override;
+ bool handleIsOpen(const IOService *) const override;
+ bool terminate(IOOptionBits options=0) override;
+ bool matchPropertyTable(OSDictionary *,SInt32 *) override;
+ bool attach(IOService *) override;
+ IOWorkLoop *getWorkLoop() const override;
+ IOReturn message(UInt32,IOService *,void *arg=nullptr) override;
+ void PMstop() override;
+ IOReturn setPowerState(unsigned long,IOService *) override;
+ unsigned long maxCapabilityForDomainState(IOPMPowerFlags) override;
+ unsigned long initialPowerStateForDomainState(IOPMPowerFlags) override;
+ IOReturn powerStateWillChangeTo(IOPMPowerFlags,unsigned long,IOService *) override;
+ IOReturn powerStateDidChangeTo(IOPMPowerFlags,unsigned long,IOService *) override;
+"""
+    xhci_base = xhci_abi.get("base_slots", 168)
+    for i in range(xhci_base, len(xhci_slots)):
+        m = xhci_methods[i]
+        xhci_header += f' virtual {m["returns"]} {m["name"]}({m["parameters"]});\n'
+    xhci_header += f'}};\nstatic_assert(sizeof(AppleUSBXHCI)=={xhci_abi["instance_size"]},"Original AppleUSBXHCI instance size");\n'
+    (usb_dir / "OriginalUsbXhciABI.h").write_text(xhci_header)
+
+    sp11_usb_src = DEVICE / "drivers/usb/SP11UsbXhci.cpp"
+    sp11_usb_obj = usb_dir / "SP11UsbXhci.o"
+    compile_cpp(
+        sp11_usb_src,
+        sp11_usb_obj,
+        ("-I", str(usb_dir), "-I", str(DEVICE / "include"), "-I", str(DEVICE / "drivers/usb")),
+    )
+    sp11_usb_diag_obj = usb_dir / "SP11UsbDiag.o"
+    compile_cpp(
+        DEVICE / "drivers/usb/SP11UsbDiag.cpp",
+        sp11_usb_diag_obj,
+        ("-I", str(usb_dir), "-I", str(DEVICE / "include"), "-I", str(DEVICE / "drivers/usb")),
+    )
+    usb_raw = sp11_usb_obj.read_bytes()
+    usb_syms = object_symbols(usb_raw)
+    xhci_bindings = {n: int(v, 16) + slide for n, v in xhci_abi["bindings"].items()}
+    xhci_vt = "__ZTV11SP11UsbXhci"
+    xhci_entries = object_vtable(usb_raw, usb_syms, xhci_vt, len(xhci_slots))
+    require(all(xhci_entries), f"{xhci_vt}: missing entries in {len(xhci_slots)}-slot AppleUSBXHCI vtable")
+    for i, (name, word) in enumerate(xhci_entries):
+        require(
+            (word >> 63) and ((word >> 48) & 1) and (((word >> 49) & 3) == 0) and (((word >> 32) & 0xFFFF) == xhci_slots[i][1]),
+            f"{xhci_vt} slot {i} ({name}) PAC diversity mismatch (want {xhci_slots[i][1]:#x})",
+        )
+        if "12AppleUSBXHCI" in name:
+            require(
+                xhci_bindings.setdefault(name, xhci_slots[i][0] + slide) == xhci_slots[i][0] + slide,
+                f"{name}: conflicting AppleUSBXHCI target",
+            )
+        elif not name.startswith(("__ZN11SP11UsbXhci", "__ZNK11SP11UsbXhci")):
+            require(i < xhci_base, f"{xhci_vt} slot {i} ({name}) unexpected non-IOService base slot")
+    kernel_text = (
+        range(*(int(x, 16) for x in xhci_abi["kernel_text"]))
+        if "kernel_text" in xhci_abi
+        else range(0xFFFFFE000B000000, 1 << 64)
+    )
+    xhci_io = {i for i, (t, _) in enumerate(xhci_slots[:xhci_base]) if t not in kernel_text and i not in (0, 1, 7)}
+    for i in sorted(xhci_io):
+        require(
+            "12AppleUSBXHCI" in xhci_entries[i][0] or "SP11UsbXhci" in xhci_entries[i][0],
+            f"{xhci_vt} slot {i} ({xhci_entries[i][0]}) must reach AppleUSBXHCI override",
+        )
+    xhci_slot_by_div = {d: i for i, (_, d) in enumerate(xhci_slots)}
+    for name in sorted({n for n, _, k in usb_syms if k == 1 and "12AppleUSBXHCI" in n} - set(xhci_bindings)):
+        slot_idx = xhci_slot_by_div.get(discriminator(name[1:]))
+        require(slot_idx is not None, f"{name}: unknown AppleUSBXHCI symbol")
+        xhci_bindings[name] = xhci_slots[slot_idx][0] + slide
+    usb_bind_objs = emit_bindings(
+        usb_dir, "usb", xhci_bindings,
+        lambda n: n in {"__ZN12AppleUSBXHCI10gMetaClassE", "__ZTV12AppleUSBXHCI"},
+        sdk,
+    )
+    sp11_usb_late = usb_dir / "SP11UsbXhci.late.o"
+    run([llvm / "llvm-objcopy", "--remove-section=__DATA,__mod_init_func",
+         "--globalize-symbol=__GLOBAL__sub_I_SP11UsbXhci.cpp", sp11_usb_obj, sp11_usb_late])
+
     archive = OUT / "libNativeLegacyDisplay.late.a"
     archive.unlink(missing_ok=True)
     objs = [
@@ -602,6 +727,7 @@ void sheng_dpu_probe(void) {}
         aes_late, *aes_bind_objs, aes_dir / "SoftwareAesProbe.o",
         sam_hid_late, *hid_bind_objs,
         eth_late, *eth_bind_objs,
+        sp11_usb_late, sp11_usb_diag_obj, *usb_bind_objs,
     ]
     import hashlib
     run(["xcrun", "ar", "rcs", archive, *objs])
