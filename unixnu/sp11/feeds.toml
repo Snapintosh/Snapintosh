@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+# Pinned active UniXNU feed sources for Surface Pro 11 (Denali / X1E80100) Stage 1.
+# Stage 3 and reference repo pins (including opt-in GPL-isolated QcaBluetooth) live in
+# unixnu/sp11/patches/manifest.json so Stage 1 never fetches GPL sources by default.
+
+[[source]]
+name = "sm8750"
+kind = "soc"
+git = "https://github.com/IssacL04/UniXNU-sm8750-common.git"
+commit = "feaa135df4763e3c19a155402e6b17b124a12e13"
+# Provides sm8750.config (NATIVE_ARCH_TIMER, NATIVE_PAN, DT_PANIC_REGION).
+# Hamoa 12-core SMP replaces sm8750-smp.patch via patches/xnu/hamoa-series.

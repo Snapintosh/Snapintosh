@@ -1,0 +1,266 @@
+# SPDX-License-Identifier: MIT
+# Surface Pro 11 bring-up crash reporter for WindowServer/loginwindow/MenuBarAgent exits.
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+index b5633e4..4efd662 100644
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -2037,6 +2048,19 @@ proc_prepareexit(proc_t p, int rv, boolean_t perf_notify)
+ 	task_t task = proc_task(p);
+ 
+ 
++	boot_progress_exit(proc_getpid(p),p->p_name,rv,
++	    p->p_exit_reason ? p->p_exit_reason->osr_namespace : 0,
++	    p->p_exit_reason ? p->p_exit_reason->osr_code : 0);
++	{
++		extern void sp11_report_user_exit(int pid, const char *name, int sig, int status,
++		    uint32_t csflags, uint32_t ns, uint64_t code, const char *desc);
++		sp11_report_user_exit(proc_getpid(p), p->p_name, WTERMSIG(rv), WEXITSTATUS(rv),
++		    proc_getcsflags(p),
++		    p->p_exit_reason ? p->p_exit_reason->osr_namespace : 0,
++		    p->p_exit_reason ? p->p_exit_reason->osr_code : 0,
++		    exit_reason_get_string_desc(p->p_exit_reason));
++	}
++
+ 	if (p->p_crash_behavior != 0 || p == initproc) {
+ 		proc_handle_critical_exit(p, rv);
+ 	}
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index 0554aa8..8b084e4 100644
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -1505,6 +1520,217 @@ find_user_brk_descriptor_by_comment(uint16_t comment)
+ 	return NULL;
+ }
+ 
++#include <kdp/kdp_dyld.h>
++#include <string.h>
++
++extern int proc_selfpid(void);
++
++struct sp11_user_fault_record {
++	uint32_t valid;
++	int pid;
++	uint64_t pc, lr, sp, fp, esr, far, slide, x0;
++};
++static struct sp11_user_fault_record sp11_user_faults[8];
++static volatile uint32_t sp11_user_fault_lock;
++static uint32_t sp11_user_fault_seq;
++
++static void
++sp11_capture_user_fault(arm_saved_state_t *state, uint64_t esr, uint64_t far)
++{
++	if (!state || !is_saved_state64(state)) {
++		return;
++	}
++	if (__atomic_exchange_n(&sp11_user_fault_lock, 1u, __ATOMIC_ACQUIRE)) {
++		return;
++	}
++	struct sp11_user_fault_record *f = &sp11_user_faults[sp11_user_fault_seq++ & 7u];
++	f->valid = 0u;
++	f->pid = proc_selfpid();
++	f->pc = (uint64_t)get_saved_state_pc(state);
++	f->lr = (uint64_t)get_saved_state_lr(state);
++	f->sp = (uint64_t)get_saved_state_sp(state);
++	f->fp = (uint64_t)get_saved_state_fp(state);
++	f->esr = esr;
++	f->far = far;
++	f->slide = (uint64_t)current_task()->task_shared_region_slide;
++	f->x0 = (uint64_t)get_saved_state_reg(state, 0);
++	f->valid = 1u;
++	__atomic_store_n(&sp11_user_fault_lock, 0u, __ATOMIC_RELEASE);
++}
++
++#define SP11_CRASH_CHUNK 65536u
++static char sp11_crash_chunk[SP11_CRASH_CHUNK + 1u];
++static volatile uint32_t sp11_crash_scan_busy;
++static volatile uint32_t sp11_crash_logged;
++
++void sp11_report_user_exit(int pid, const char *name, int sig, int status,
++    uint32_t csflags, uint32_t ns, uint64_t code, const char *desc);
++
++void
++sp11_report_user_exit(int pid, const char *name, int sig, int status,
++    uint32_t csflags, uint32_t ns, uint64_t code, const char *desc)
++{
++	if (!name) {
++		return;
++	}
++	if (strncmp(name, "WindowServer", 12) != 0 &&
++	    strncmp(name, "loginwindow", 11) != 0 &&
++	    strncmp(name, "MenuBarAgent", 12) != 0) {
++		return;
++	}
++	if (sig == 0 && status == 0 && (csflags & CS_KILLED) == 0) {
++		return;
++	}
++	if (__atomic_fetch_add(&sp11_crash_logged, 1u, __ATOMIC_RELAXED) >= 16u) {
++		return;
++	}
++
++	printf("SP11CRASH: %.24s[%d] sig=%d st=%d cs=0x%x ns=%u code=0x%llx desc=%.120s\n",
++	    name, pid, sig, status, csflags, ns, (unsigned long long)code,
++	    desc ? desc : "-");
++
++	struct sp11_user_fault_record f = {0};
++	if (!__atomic_exchange_n(&sp11_user_fault_lock, 1u, __ATOMIC_ACQUIRE)) {
++		uint32_t limit = sp11_user_fault_seq < 8u ? sp11_user_fault_seq : 8u;
++		for (uint32_t n = 0u; n < limit; ++n) {
++			struct sp11_user_fault_record *c = &sp11_user_faults[(sp11_user_fault_seq - 1u - n) & 7u];
++			if (c->valid && c->pid == pid) {
++				f = *c;
++				break;
++			}
++		}
++		__atomic_store_n(&sp11_user_fault_lock, 0u, __ATOMIC_RELEASE);
++	}
++	if (!f.valid && pid == proc_selfpid()) {
++		arm_saved_state_t *st = find_user_regs(current_thread());
++		if (st && is_saved_state64(st)) {
++			f.valid = 1u;
++			f.pid = pid;
++			f.pc = (uint64_t)get_saved_state_pc(st);
++			f.lr = (uint64_t)get_saved_state_lr(st);
++			f.sp = (uint64_t)get_saved_state_sp(st);
++			f.fp = (uint64_t)get_saved_state_fp(st);
++			f.slide = (uint64_t)current_task()->task_shared_region_slide;
++			f.x0 = (uint64_t)get_saved_state_reg(st, 0);
++		}
++	}
++	if (f.valid) {
++		uint64_t img0 = 0;
++		if (pid == proc_selfpid()) {
++			struct user64_dyld_all_image_infos infos = {0};
++			struct user64_dyld_image_info img = {0};
++			if (copyin((user_addr_t)task_get_all_image_info_addr(current_task()), &infos, sizeof(infos)) == 0 &&
++			    infos.infoArrayCount > 0 && infos.infoArray != 0 &&
++			    copyin((user_addr_t)infos.infoArray, &img, sizeof(img)) == 0) {
++				img0 = img.imageLoadAddress;
++			}
++		}
++		printf("SP11CRASH: PC=0x%llx LR=0x%llx SP=0x%llx FP=0x%llx ESR=0x%llx FAR=0x%llx slide=0x%llx img0=0x%llx\n",
++		    (unsigned long long)f.pc, (unsigned long long)f.lr,
++		    (unsigned long long)f.sp, (unsigned long long)f.fp,
++		    (unsigned long long)f.esr, (unsigned long long)f.far,
++		    (unsigned long long)f.slide, (unsigned long long)img0);
++		if (pid == proc_selfpid()) {
++			char bt[220];
++			size_t pos = 0;
++			uint64_t frame = f.fp;
++			for (unsigned d = 0; d < 10 && frame && !(frame & 15ULL) && pos + 20 < sizeof(bt); ++d) {
++				uint64_t pair[2] = {0, 0};
++				if (copyin((user_addr_t)frame, pair, sizeof(pair)) != 0) {
++					break;
++				}
++				int w = snprintf(bt + pos, sizeof(bt) - pos, " %llx", (unsigned long long)pair[1]);
++				if (w <= 0) {
++					break;
++				}
++				pos += (size_t)w;
++				if (pair[0] <= frame || pair[0] - frame > 1048576ULL) {
++					break;
++				}
++				frame = pair[0];
++			}
++			if (pos > 0) {
++				printf("SP11CRASH: BT%s\n", bt);
++			}
++		}
++	}
++
++	if ((sig == 6 || sig == 5 || sig == 4) && pid == proc_selfpid() &&
++	    !__atomic_exchange_n(&sp11_crash_scan_busy, 1u, __ATOMIC_ACQUIRE)) {
++		char thrown_txt[200] = {0};
++		char exc_txt[200] = {0};
++		int best = 0;
++		int thrown = 0;
++		vm_map_t map = current_map();
++		vm_map_offset_t addr = 0;
++		uint64_t scanned = 0;
++		while (scanned < (128ULL << 20) && (best < 2 || !thrown)) {
++			vm_map_size_t size = 0;
++			natural_t depth = 0;
++			vm_region_submap_info_data_64_t info;
++			mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_V2_COUNT_64;
++			if (vm_map_region_recurse_64(map, &addr, &size, &depth,
++			    (vm_region_recurse_info_t)&info, &count) != KERN_SUCCESS) {
++				break;
++			}
++			vm_map_offset_t base = addr;
++			addr += size;
++			if (info.is_submap ||
++			    (info.protection & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE) ||
++			    info.user_tag < 1 || info.user_tag > 11) {
++				continue;
++			}
++			for (vm_map_offset_t off = 0; off < size && (best < 2 || !thrown); off += SP11_CRASH_CHUNK) {
++				size_t len = (size - off) < SP11_CRASH_CHUNK ? (size_t)(size - off) : SP11_CRASH_CHUNK;
++				if (copyin((user_addr_t)(base + off), sp11_crash_chunk, len) != 0) {
++					continue;
++				}
++				scanned += len;
++				size_t start = 0;
++				for (size_t i = 0; i <= len; ++i) {
++					int ok = (i < len && (unsigned char)sp11_crash_chunk[i] >= 0x20 &&
++					    (unsigned char)sp11_crash_chunk[i] < 0x7f);
++					if (ok) {
++						continue;
++					}
++					size_t run = i - start;
++					if (run >= 20) {
++						char saved = sp11_crash_chunk[i];
++						sp11_crash_chunk[i] = '\0';
++						if (!thrown && run >= 24 && strncmp(sp11_crash_chunk + start, "SHENGTHROW ", 11) == 0) {
++							size_t m = run < sizeof(thrown_txt) - 1 ? run : sizeof(thrown_txt) - 1;
++							memcpy(thrown_txt, sp11_crash_chunk + start, m);
++							thrown_txt[m] = '\0';
++							thrown = 1;
++						}
++						int rank = strnstr(sp11_crash_chunk + start, "uncaught exception", run) ? 2 :
++						    (strnstr(sp11_crash_chunk + start, "Assertion failed", run) ||
++						     strnstr(sp11_crash_chunk + start, "reason: ", run)) ? 1 : 0;
++						if (rank > best) {
++							size_t m = run < sizeof(exc_txt) - 1 ? run : sizeof(exc_txt) - 1;
++							memcpy(exc_txt, sp11_crash_chunk + start, m);
++							exc_txt[m] = '\0';
++							best = rank;
++						}
++						sp11_crash_chunk[i] = saved;
++						if (best >= 2 && thrown) {
++							break;
++						}
++					}
++					start = i + 1;
++				}
++			}
++		}
++		__atomic_store_n(&sp11_crash_scan_busy, 0u, __ATOMIC_RELEASE);
++		if (thrown_txt[0]) {
++			printf("SP11CRASH: THROW %.196s\n", thrown_txt);
++		}
++		if (exc_txt[0]) {
++			printf("SP11CRASH: EXC %.196s\n", exc_txt);
++		}
++	}
++}
++
+ static void
+ handle_user_breakpoint(arm_saved_state_t *state, uint64_t esr __unused)
+ {
+@@ -1512,6 +1738,8 @@ handle_user_breakpoint(arm_saved_state_t *state, uint64_t esr __unused)
+ 	mach_exception_data_type_t codes[2]  = {EXC_ARM_BREAKPOINT};
+ 	mach_msg_type_number_t     numcodes  = 2;
+ 
++	boot_progress_user_breakpoint(state, esr);
++	sp11_capture_user_fault(state, esr, 0);
+ 	if (ESR_EC(esr) == ESR_EC_BRK_AARCH64) {
+ 		/*
+ 		 * Consult the trap labels we know about to decide whether userspace
+@@ -2079,6 +2307,8 @@ handle_user_abort(arm_saved_state_t *state, uint64_t esr, vm_offset_t fault_addr
+ 	}
+ #endif /* __has_feature(ptrauth_calls) */
+ 
++	boot_progress_user_abort(state, esr, fault_addr);
++	sp11_capture_user_fault(state, esr, fault_addr);
+ 	const self_restrict_mode_t self_restrict_mode = user_fault_in_self_restrict_mode(thread);
+ 	if ((self_restrict_mode != SELF_RESTRICT_NONE) &&
+ 	    task_is_jit_exception_fatal(get_threadtask(thread))) {

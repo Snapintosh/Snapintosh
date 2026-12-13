@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+# Keep all locally generated UniXNU images, Apple/Qualcomm inputs, and host build artifacts out of Git.
+build/
+out/
+local/
+unixnu.local.toml
+*.macho
+*.adt
+*.dtb
+*.trustcache
+*.vroot
+*.efi
+*.tlv
+*.bin
+*.img
+*.raw
+*.log

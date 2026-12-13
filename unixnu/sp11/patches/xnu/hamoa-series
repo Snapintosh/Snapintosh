@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+# Ordered Hamoa X1E80100 XNU patch series for Surface Pro 11 (Stage 1).
+# Upstream APSL-2.0 derivative patches are fetched from the pinned feeds in feeds.toml
+# and resolved by the UniXNU build runner; no APSL-2.0 source diffs are duplicated here.
+#
+# Expected series order inside an assembled UniXNU workspace:
+#   1. arch:../../../patches/xnu/sheng-platform-power.patch   (UniXNU@7b123793)
+#   2. yoga-slim7x-ref:patches/xnu/hamoa-oryon-smp.patch      (ccmd16/UniXNU-yoga-slim7x@4ded231b)
+#
+# See unixnu/sp11/patches/manifest.json for exact commit pins and license boundaries.
+arch:../../../patches/xnu/sheng-platform-power.patch
+hamoa-oryon-smp.patch

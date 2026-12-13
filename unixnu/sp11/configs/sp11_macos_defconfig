@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: MIT
+# Microsoft Surface Pro 11 (X1E80100 Hamoa) Stage 1 macOS 27 native EL1 4 KiB defconfig.
+# Hardware status: NOT RUN (offline scaffold).
+#
+# Opt-in Stage 2/3 subsystems remain disabled by default so Stage 1 isolates DarwinBoot,
+# 4 KiB MMU bring-up, 12-core Oryon SMP, GICv3/timer, and GOP console.
+# Set CONFIG_XNU_OWNER_DATA_VOLUME_UUID in local untracked config (never commit personal UUIDs).
+
+CONFIG_XNU_BUILD_ARCHIVES=y
+CONFIG_XNU_SOURCE_CORECRYPTO14=y
+CONFIG_XNU_SOURCE_PTHREAD=y
+# Source crypto bootstrap preserves prng_random required by OSKext on macos-27.3.
+CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
+CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
+CONFIG_XNU_SHENG_PMGR=y
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/sp11-stage1-stubs/libSP11Stage1Stubs.a -Wl,-force_load,{tree}/build/sp11-stage2/libSP11Nvme.a -Wl,-force_load,{tree}/build/sp11-stage2/libSP11SamHid.a -Wl,-force_load,{tree}/build/sp11-stage3/libSP11Display.a -Wl,-force_load,{tree}/build/sp11-stage3/libSP11Adreno.a -Wl,-force_load,{tree}/build/sp11-stage3/libSP11BtUart.a -Wl,-force_load,{tree}/build/sp11-stage3/libSP11Wifi.a"
+
+# Core ARM64 platform and 12-core Hamoa CPU/GICv3 support
+CONFIG_XNU_ARM_DT_PLATFORM=y
+CONFIG_XNU_ARMCPU=y
+CONFIG_XNU_ARMVIRT_PLATFORM=n
+CONFIG_XNU_BOOT_PROGRESS=n
+
+# Stage 1A storage: disabled until Stage 1B USB BOT / RamBlock storage archive is wired
+CONFIG_XNU_SOURCE_STORAGE=n
+CONFIG_XNU_NATIVE_RAM_BLOCK=n
+CONFIG_XNU_OWNER_ROOT_AUDIT=n
+CONFIG_XNU_OWNER_ROOT_TRUST=n
+CONFIG_XNU_OWNER_CACHE_MOUNT=n
+CONFIG_XNU_OWNER_CACHE_STARTUP=n
+CONFIG_XNU_OWNER_BOOT_MANIFEST=n
+CONFIG_XNU_OWNER_DATA_MOUNT=n
+CONFIG_XNU_OWNER_CRYPTEX_FILES=n
+CONFIG_XNU_OWNER_DATA_VOLUME_UUID="00000000-0000-0000-0000-000000000000"
+
+# Stage 2/3 opt-in subsystems (disabled by default for Stage 1)
+CONFIG_XNU_NATIVE_ADRENO=n
+CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n
+CONFIG_SP11_NVME_PCIE6A=n
+CONFIG_SP11_SAM_UART2_HID=n
+CONFIG_SP11_DPU_120HZ=n
+CONFIG_SP11_WCN7850_WIFI=n
+CONFIG_SP11_WCN7850_BT=n
+CONFIG_SP11_QCA_BLUETOOTH_GPL=n

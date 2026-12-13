@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: MIT
+/dts-v1/;
+
+/*
+ * Experimental UniXNU Device Tree for Microsoft Surface Pro 11 (Denali, OLED).
+ * SoC: Qualcomm Snapdragon X Elite X1E80100 (Hamoa).
+ *
+ * Stage 1 nodes (CPUs, PSCI, GICv3 intc, 6 GiB high-bank DRAM window) are enabled.
+ * Stage 2/3 peripheral nodes carry verified SP11 hardware addresses and IRQs from
+ * live Snapintosh SP11 bring-up and mainline Linux hamoa.dtsi / x1-microsoft-denali.dtsi,
+ * and stay status = "disabled" until their corresponding bring-up stage is activated.
+ *
+ * Compile check:
+ *   dtc -I dts -O dtb -o /dev/null unixnu/sp11/dts/sp11_denali.dts
+ */
+/ {
+	model = "Microsoft Surface Pro 11 (Denali, Snapdragon X1E80100)";
+	compatible = "microsoft,denali-oled", "microsoft,denali", "qcom,x1e80100";
+	#address-cells = <2>;
+	#size-cells = <2>;
+	interrupt-parent = <&intc>;
+
+	cpus {
+		#address-cells = <2>;
+		#size-cells = <0>;
+		/* Qualcomm architected counter frequency; XNU scales 5/4 to 24 MHz for userland. */
+		timebase-frequency = <19200000>;
+
+		/* Cluster 0 (Aff2 = 0, Aff1 = 0..3) */
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			compatible = "qcom,oryon";
+			reg = <0x0 0x0>;
+			enable-method = "psci";
+		};
+		cpu1: cpu@100 {
+			device_type = "cpu";
+			compatible = "qcom,oryon";
+			reg = <0x0 0x100>;
+			enable-method = "psci";
+		};
+		cpu2: cpu@200 {
+			device_type = "cpu";
+			compatible = "qcom,oryon";
+			reg = <0x0 0x200>;
+			enable-method = "psci";
+		};
+		cpu3: cpu@300 {
+			device_type = "cpu";
+			compatible = "qcom,oryon";
+			reg = <0x0 0x300>;
+			enable-method = "psci";
+		};
+
+		/* Cluster 1 (Aff2 = 1, Aff1 = 0..3) */
+		cpu4: cpu@10000 {
+			device_type = "cpu";
+			compatible = "qcom,oryon";
+			reg = <0x0 0x10000>;
+			enable-method = "psci";
+		};
+		cpu5: cpu@10100 {
+			device_type = "cpu";
+			compatible = "qcom,oryon";
+			reg = <0x0 0x10100>;
+			enable-method = "psci";
+		};
+		cpu6: cpu@10200 {
+			device_type = "cpu";
+			compatible = "qcom,oryon";
+			reg = <0x0 0x10200>;
+			enable-method = "psci";
+		};
+		cpu7: cpu@10300 {
+			device_type = "cpu";
+			compatible = "qcom,oryon";
+			reg = <0x0 0x10300>;
+			enable-method = "psci";
+		};
+
+		/* Cluster 2 (Aff2 = 2, Aff1 = 0..3) */
+		cpu8: cpu@20000 {
+			device_type = "cpu";
+			compatible = "qcom,oryon";
+			reg = <0x0 0x20000>;
+			enable-method = "psci";
+		};
+		cpu9: cpu@20100 {
+			device_type = "cpu";
+			compatible = "qcom,oryon";
+			reg = <0x0 0x20100>;
+			enable-method = "psci";
+		};
+		cpu10: cpu@20200 {
+			device_type = "cpu";
+			compatible = "qcom,oryon";
+			reg = <0x0 0x20200>;
+			enable-method = "psci";
+		};
+		cpu11: cpu@20300 {
+			device_type = "cpu";
+			compatible = "qcom,oryon";
+			reg = <0x0 0x20300>;
+			enable-method = "psci";
+		};
+	};
+
+	psci {
+		compatible = "arm,psci-1.0";
+		method = "smc";
+	};
+
+	/*
+	 * Stage 1 contiguous 6 GiB high-bank DRAM window inside verified SP11
+	 * EfiConventionalMemory (0x880000000..0x1000000000). DarwinBoot selects
+	 * the runtime contiguous window from UEFI GetMemoryMap() via
+	 * /chosen/darwinboot-memory-size (0x180000000).
+	 */
+	memory@880000000 {
+		device_type = "memory";
+		reg = <0x8 0x80000000 0x1 0x80000000>;
+	};
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* ---------------- Stage 1: Core Interrupt Controller ---------------- */
+		intc: interrupt-controller@17000000 {
+			compatible = "arm,gic-v3";
+			unixnu,adt-name = "intc";
+			#interrupt-cells = <3>;
+			#address-cells = <0>;
+			interrupt-controller;
+			redistributor-stride = <0x0 0x40000>;
+			reg = <0x0 0x17000000 0x0 0x10000>,
+			      <0x0 0x17080000 0x0 0x300000>;
+			interrupts = <1 9 0x4>;
+		};
+
+		/* Gunyah ITS emulation is broken at EL1 (upstream x1-el2.dtso); keep disabled. */
+		its: msi-controller@17040000 {
+			compatible = "arm,gic-v3-its";
+			msi-controller;
+			#msi-cells = <1>;
+			reg = <0x0 0x17040000 0x0 0x40000>;
+			status = "disabled";
+		};
+
+		/* ---------------- Stage 1/2: Thermal & CPUCP Telemetry -------------- */
+		tsens: thermal-sensor@c222000 {
+			compatible = "qcom,x1e80100-tsens", "qcom,tsens-v2";
+			reg = <0x0 0x0c222000 0x0 0x4000>,
+			      <0x0 0x0c271000 0x0 0x4000>;
+			reg-names = "srot", "tm";
+			status = "disabled";
+		};
+
+		cpucp_perf: cpucp-perf@17430000 {
+			compatible = "qcom,x1e80100-cpucp-scmi";
+			reg = <0x0 0x17430000 0x0 0x1000>;
+			/* Fastchannel LEVEL_GET offsets: PDP0=0x118, PDP1=0x120, PDP2=0x128 */
+			status = "disabled";
+		};
+
+		/* ---------------- Stage 2: USB, SMMU, NVMe, Surface SAM ------------- */
+		apps_smmu: iommu@15000000 {
+			compatible = "qcom,x1e80100-smmu-500", "arm,mmu-500";
+			reg = <0x0 0x15000000 0x0 0x100000>;
+			status = "disabled";
+		};
+
+		pcie_smmu: iommu@15400000 {
+			compatible = "arm,smmu-v3";
+			reg = <0x0 0x15400000 0x0 0x80000>;
+			status = "disabled";
+		};
+
+		usb_1_ss0: usb@a600000 {
+			compatible = "qcom,x1e80100-dwc3";
+			reg = <0x0 0x0a600000 0x0 0xfd000>;
+			status = "disabled";
+		};
+
+		usb_1_ss1: usb@a800000 {
+			compatible = "qcom,x1e80100-dwc3";
+			reg = <0x0 0x0a800000 0x0 0xfd000>;
+			status = "disabled";
+		};
+
+		/*
+		 * Samsung NVMe (144d:a80b) behind PCIe6a (ACPI segment 6, RP 17cb:0111).
+		 * StreamID base 0x60000 on pcie_smmu; existing macOS 27 APFS is GPT Entry #5.
+		 */
+		pcie6a_nvme: pcie-ecam@70000000 {
+			compatible = "snapintosh,hamoa-pcie-ecam", "pci-host-ecam-generic";
+			reg = <0x0 0x70000000 0x0 0x200000>;
+			linux,pci-domain = <6>;
+			status = "disabled";
+		};
+
+		/*
+		 * Microsoft Surface Aggregator Module (Type Cover KBD/PTP + Battery).
+		 * GENI UART2 (QUP0 SE2), 64 MHz / 4 Mbaud, GPIOs 8..11 + wake GPIO 91.
+		 */
+		sam_uart2: sam-uart-hid@b88000 {
+			compatible = "snapintosh,geni-sam-uart";
+			unixnu,adt-name = "sam-uart-hid";
+			reg = <0x0 0x00b88000 0x0 0x4000>;
+			interrupts = <0 584 0x4>;
+			current-speed = <4000000>;
+			status = "disabled";
+		};
+
+		/* ---------------- Stage 3: Adreno X1-85, 120 Hz OLED, WCN7850 ------- */
+		adreno_gpu: gpu@3d00000 {
+			compatible = "qcom,adreno-43050c01", "qcom,adreno";
+			reg = <0x0 0x03d00000 0x0 0x40000>,
+			      <0x0 0x03d50000 0x0 0x10000>,
+			      <0x0 0x03d6a000 0x0 0x34000>,
+			      <0x0 0x03d9e000 0x0 0x1000>;
+			reg-names = "gpu", "rscc", "gmu", "cx_misc";
+			interrupts = <0 300 0x4>;
+			status = "disabled";
+		};
+
+		adreno_smmu: iommu@3da0000 {
+			compatible = "qcom,x1e80100-smmu-500", "arm,mmu-500";
+			reg = <0x0 0x03da0000 0x0 0x40000>;
+			status = "disabled";
+		};
+
+		/*
+		 * ATNA30DW01-1 2880x1920 OLED panel on mdss_dp3 / DPU 9.2 INTF_5 / CTL_0.
+		 * DP3_AUX sits at offset 0x200 inside the mdss_dp3 window (0x0aea0200).
+		 */
+		mdss_display: display-subsystem@ae00000 {
+			compatible = "snapintosh,sp11-dpu92-dp3";
+			reg = <0x0 0x0ae00000 0x0 0x1000>,
+			      <0x0 0x0ae16000 0x0 0x1000>,
+			      <0x0 0x0ae3a000 0x0 0x1000>,
+			      <0x0 0x0aea0000 0x0 0x1000>;
+			reg-names = "mdss", "ctl0", "intf5", "dp3";
+			status = "disabled";
+		};
+
+		/* Qualcomm WCN7850 Wi-Fi 7 (17cb:1107) on PCIe4 (BAR0 0x7C400000). */
+		pcie4_wifi: pcie-ecam@7c000000 {
+			compatible = "snapintosh,hamoa-pcie-ecam", "pci-host-ecam-generic";
+			reg = <0x0 0x7c000000 0x0 0x200000>;
+			linux,pci-domain = <4>;
+			status = "disabled";
+		};
+
+		/*
+		 * Qualcomm WCN7850 Bluetooth 5.4 (SoC ID 0x40170200 v2.0, Board ID 0x0000).
+		 * GENI UART14 (QUP1 SE6), GIC SPI 806 (INTID 838), GPIOs 56..59 (qup1_se6),
+		 * BT_EN=116, WLAN_EN=117, WCN_SW_EN=214. Boots at 115200 -> 3.2 Mbaud (or 3.0 Mbaud).
+		 */
+		bt_uart14: serial@a98000 {
+			compatible = "qcom,geni-debug-uart", "qcom,wcn7850-bt-uart";
+			reg = <0x0 0x00a98000 0x0 0x4000>;
+			interrupts = <0 806 0x4>;
+			status = "disabled";
+		};
+	};
+};
