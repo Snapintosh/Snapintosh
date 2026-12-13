@@ -88,9 +88,12 @@ def build_archive(record: dict, inc_hw: Path, subdir: str, lib_name: str, units:
     d = DEVICE_ROOT / "drivers" / subdir
     objs: list[Path] = []
     for fname, is_c in units:
-        src = d / fname
+        src = (d / fname).resolve()
         obj = OUT_DIR / f"{src.stem}.o"
-        compile_unit(record, src, obj, [inc_hw, d], is_c=is_c)
+        incs = [inc_hw, d]
+        if src.parent != d:
+            incs.append(src.parent)
+        compile_unit(record, src, obj, incs, is_c=is_c)
         objs.append(obj)
     archive = OUT_DIR / f"lib{lib_name}.a"
     archive.unlink(missing_ok=True)
@@ -108,11 +111,14 @@ def main() -> None:
     build_archive(record, inc_hw, "display", "SP11Display", [
         ("sp11_display_core.c", True),
         ("SP11DisplayService.cpp", False),
+        ("../usb/sp11_usb_core.c", True),
     ])
     build_archive(record, inc_hw, "gpu", "SP11Adreno", [
         ("sp11_adreno_core.c", True),
         ("sp11_adreno_gmu.c", True),
         ("SP11AdrenoService.cpp", False),
+        ("../cpufreq/sp11_cpufreq_core.c", True),
+        ("../cpufreq/SP11CpuFreqService.cpp", False),
     ])
     build_archive(record, inc_hw, "bluetooth", "SP11BtUart", [
         ("sp11_bt_uart14.c", True),

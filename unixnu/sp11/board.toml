@@ -63,6 +63,11 @@ volume = "SP11XNU"
 size_mib = 200
 loader = "payload"
 title = "UniXNU macOS 27 (Surface Pro 11 - Stage 1)"
+text_fixups = [
+  "dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5",
+  "dyld_shared_cache_arm64e.03,5de1168,80000036,04000014",
+  "dyld_shared_cache_arm64e.03,5de117c,48021837,1f2003d5",
+]
 kernel_args = [
   "-v",
   "serial=0",

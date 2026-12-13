@@ -11,12 +11,14 @@ sleep hooks are implemented:
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
 from kernel_target import TRIPLE, check_object
 
 TREE_ROOT = Path(__file__).resolve().parents[1]
+DEVICE_ROOT = Path(os.environ.get("UNIXNU_DEVICE", Path(__file__).resolve().parents[1])).resolve()
 RECIPE = TREE_ROOT / "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json"
 OUT_DIR = TREE_ROOT / "build/sp11-stage1-stubs"
 
@@ -48,19 +50,25 @@ PMGR_HOOK_CPP = """/* SPDX-License-Identifier: MIT */
 extern "C" {
 
 /* Stage 2 & 3 opt-in attach entrypoints (dormant unless matching boot-args are passed). */
+extern int sp11_power_install_platform(void) __attribute__((weak));
 extern int sp11_nvme_service_attach(void) __attribute__((weak));
 extern int sp11_sam_service_attach(void) __attribute__((weak));
 extern int sp11_display_service_attach(void) __attribute__((weak));
 extern int sp11_adreno_service_attach(void) __attribute__((weak));
+extern int sp11_cpufreq_service_attach(void) __attribute__((weak));
+extern int sp11_usb_service_attach(void) __attribute__((weak));
 extern int sp11_bt_service_attach(void) __attribute__((weak));
 extern int sp11_wifi_service_attach(void) __attribute__((weak));
 
 void sheng_pmgr_run(void)
 {
+    if (sp11_power_install_platform) (void)sp11_power_install_platform();
     if (sp11_nvme_service_attach)    (void)sp11_nvme_service_attach();
     if (sp11_sam_service_attach)     (void)sp11_sam_service_attach();
     if (sp11_display_service_attach) (void)sp11_display_service_attach();
     if (sp11_adreno_service_attach)  (void)sp11_adreno_service_attach();
+    if (sp11_cpufreq_service_attach) (void)sp11_cpufreq_service_attach();
+    if (sp11_usb_service_attach)     (void)sp11_usb_service_attach();
     if (sp11_bt_service_attach)      (void)sp11_bt_service_attach();
     if (sp11_wifi_service_attach)    (void)sp11_wifi_service_attach();
 }
@@ -69,7 +77,14 @@ void sheng_pmgr_run(void)
 """
 
 
-def build_compile_cmd(record: dict, src: Path, obj: Path) -> list[str]:
+def build_compile_cmd(
+    record: dict,
+    src: Path,
+    obj: Path,
+    *,
+    is_c: bool = False,
+    extra_includes: list[Path] | None = None,
+) -> list[str]:
     args = record["arguments"]
     cmd: list[str] = []
     i = 0
@@ -84,11 +99,26 @@ def build_compile_cmd(record: dict, src: Path, obj: Path) -> list[str]:
             i += 1
         elif tok in ("-MMD", "-MD"):
             pass
+        elif is_c and tok == "-xc++":
+            cmd.append("-xc")
+        elif is_c and tok == "-x" and i + 1 < len(args) and args[i + 1] == "c++":
+            cmd.extend(["-x", "c"])
+            i += 1
+        elif is_c and (tok.startswith("-std=c++") or tok.startswith("-std=gnu++") or
+                       tok.startswith("-stdlib=") or tok.startswith("-fc++-") or
+                       tok in ("--driver-mode=g++", "-fsized-deallocation",
+                               "-fno-exceptions", "-fno-rtti", "-fapple-kext",
+                               "-fstrict-vtable-pointers")):
+            pass
         elif tok == "-Xclang" and i + 1 < len(args) and args[i + 1].startswith("-W"):
             i += 1
         elif not tok.startswith("-W"):
             cmd.append(tok)
         i += 1
+    if is_c:
+        cmd.append("-std=gnu11")
+    for inc in extra_includes or []:
+        cmd.extend(["-I", str(inc)])
     cmd.extend(["-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter"])
     return cmd
 
@@ -117,9 +147,32 @@ def main() -> None:
         raise SystemExit(proc.stdout[-3500:])
 
     check_object(obj.read_bytes(), "SP11Stage1Stubs")
+    archive_objs = [obj]
+
+    power_dir = DEVICE_ROOT / "drivers/power"
+    for cname in ("sp11_power_core.c", "sp11_power_psci.c"):
+        psrc = power_dir / cname
+        if not psrc.is_file():
+            raise SystemExit(f"Missing SP11 power source: {psrc}")
+        pobj = OUT_DIR / f"{psrc.stem}.o"
+        pcmd = build_compile_cmd(record, psrc, pobj, is_c=True, extra_includes=[power_dir])
+        pproc = subprocess.run(
+            pcmd,
+            cwd=record["directory"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
+        )
+        (OUT_DIR / f"{psrc.stem}.compile.log").write_text(pproc.stdout, encoding="utf-8")
+        if pproc.returncode != 0:
+            raise SystemExit(f"Failed compiling {cname}:\n{pproc.stdout[-3500:]}")
+        check_object(pobj.read_bytes(), psrc.stem)
+        archive_objs.append(pobj)
+
     archive = OUT_DIR / "libSP11Stage1Stubs.a"
     archive.unlink(missing_ok=True)
-    subprocess.run(["xcrun", "ar", "rcs", str(archive), str(obj)], check=True)
+    subprocess.run(["xcrun", "ar", "rcs", str(archive), *(str(o) for o in archive_objs)], check=True)
     subprocess.run(["xcrun", "nm", "-g", str(archive)], check=True)
     print(f"SP11Stage1Stubs: built {archive} ({TRIPLE})")
 

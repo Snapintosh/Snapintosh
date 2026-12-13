@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT
+# Expose per-CPU idle time in mach absolute time units via recount_processor_usage()
+# so SP11's CPUCP SCMI governor can measure true per-cluster CPU utilization without
+# depending on private struct processor internals.
+diff --git a/osfmk/kern/processor.c b/osfmk/kern/processor.c
+--- a/osfmk/kern/processor.c
++++ b/osfmk/kern/processor.c
+@@ -2032,3 +2032,20 @@ sched_perfcontrol_inherit_recommendation_from_tg(__unused perfcontrol_class_t pe
+ }
+ 
+ #endif /* defined(__arm64__) */
++
++/*
++ * Per-CPU idle time since boot in mach absolute time units for board cpufreq governors.
++ */
++uint64_t sheng_cpu_idle_mach(int cpu);
++uint64_t
++sheng_cpu_idle_mach(int cpu)
++{
++	processor_t p = cpu_to_processor(cpu);
++	if (p == PROCESSOR_NULL) {
++		return 0;
++	}
++	struct recount_usage usage = {};
++	uint64_t idle = 0;
++	recount_processor_usage(&p->pr_recount, &usage, &idle);
++	return idle;
++}

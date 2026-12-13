@@ -1,0 +1,80 @@
+SPDX-License-Identifier: MIT
+
+Enable native 4 KiB `!ARM_LARGE_MEMORY` support for DarwinBoot's `window-auto`
+dynamic high-bank window (up to 16 GiB) on Surface Pro 11 (32 GiB RAM):
+
+1. `osfmk/arm/pmap/pmap.h`: raise `BOOTSTRAP_TABLE_SIZE` from 16 to 48 pages
+   (`192 KiB`, imm12 = 48) so `start.s` covers 16 GiB + 1 GiB slide + image +
+   straddle (<= 40 pages) without hitting `Lbootstrap_tables_exhausted`.
+2. `osfmk/vm/vm_compressor.c`: cap in-core `compressor_pool_max_size` at 3 GiB
+   (+ 5 GiB freezer swap = 8 GiB total) when `max_mem > 6 GiB` on native 4 KiB
+   `!ARM_LARGE_MEMORY` (unchanged at <= 6 GiB).
+3. `osfmk/kern/zalloc.c`: size `ZONE_MAP_VA_SIZE` to 12 GiB (150% of the 8 GiB
+   `ZONE_MAP_MAX` wired cap), guaranteeing >= 3.8 GiB of free `kmem_ptr`/`kmem_data`
+   KVA even at full 16 GiB RAM + worst-case 1 GiB random `physmap_slide`.
+4. `osfmk/arm/arm_init.c`: expand `gDramSize` to cover `[args->physBase,
+   args->physBase + args->memSize)` when `window-auto` grows beyond static
+   `/chosen/dram-size`, preventing `is_dram_addr()` / `pmap_map_bd()` boundary
+   panics above 6 GiB.
+
+--- a/osfmk/arm/pmap/pmap.h
++++ b/osfmk/arm/pmap/pmap.h
+@@ -116,10 +116,10 @@
+  */
+ #define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 34)
+ #elif !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
+-/* Native 4 KiB: two roots plus up to seven L2 pages per 6 GiB mapping.
+- * The physical and virtual bases may each straddle an extra 1 GiB region.
++/* Native 4 KiB: two roots plus up to 23 L2 pages per mapping (covers up to
++ * 16 GiB DarwinBoot window-auto span + slide + kernel image + straddle).
+  */
+-#define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 16)
++#define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 48)
+ #else /* defined(ARM_LARGE_MEMORY) */
+ #define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 8)
+ #endif /* defined(ARM_LARGE_MEMORY) */
+--- a/osfmk/vm/vm_compressor.c
++++ b/osfmk/vm/vm_compressor.c
+@@ -865,6 +865,14 @@
+ 	if (compressor_pool_max_size > max_mem) {
+ 		compressor_pool_max_size = max_mem;
+ 	}
++#if defined(__arm64__) && !defined(ARM_LARGE_MEMORY) && !__ARM_16K_PG__
++	/* Native 4 KiB !ARM_LARGE_MEMORY has ~47.9 GiB KVA above gVirtBase;
++	 * at 8-16 GiB RAM, capping in-core compressor VA to 3 GiB (+5 GiB swap = 8 GiB) keeps zones (12 GiB) +
++	 * physmap + kmem_ptr/data comfortably inside kernel_map. */
++	if (max_mem > (6ULL << 30) && compressor_pool_max_size > (3ULL << 30)) {
++		compressor_pool_max_size = (3ULL << 30);
++	}
++#endif
+ 
+ 	if (vm_compression_limit == 0) {
+ 		compressor_pool_size = max_mem;
+--- a/osfmk/kern/zalloc.c
++++ b/osfmk/kern/zalloc.c
+@@ -175,7 +175,7 @@
+ #if defined(__arm64__) && !defined(ARM_LARGE_MEMORY) && XNU_TARGET_OS_OSX
+ /* The small address layout also holds the compressor and shared I/O heaps.
+  * Keep their VA available without changing the zone wired-memory limit. */
+-#define ZONE_MAP_VA_SIZE        (16ULL << 30)
++#define ZONE_MAP_VA_SIZE        (12ULL << 30)
+ #else
+ #define ZONE_MAP_VA_SIZE        (24ULL << 30)
+ #endif
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -584,6 +584,14 @@
+ 
+ 	gDramBase = *dram_base;
+ 	gDramSize = *dram_size;
++	/* Keep gDramBase/gDramSize covering DarwinBoot's window-auto span so
++	 * is_dram_addr() and pmap_map_bd() treat all managed pages as DRAM. */
++	if (args->physBase >= gDramBase && args->memSize != 0) {
++		uint64_t span_end = args->physBase + args->memSize;
++		if (span_end > args->physBase && (span_end - gDramBase) > gDramSize) {
++			gDramSize = span_end - gDramBase;
++		}
++	}
+ 	pmap_first_pnum = (ppnum_t)atop(gDramBase);
+ 
+ 	boot_progress_stage("arm_vm_init enter");

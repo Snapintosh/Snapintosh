@@ -63,9 +63,21 @@
 /* APSS watchdog (accessible only at EL2; never write at EL1 under Gunyah). */
 #define SP11_APSS_WDOG_BASE         UINT64_C(0x17410000)
 
-/* CPUCP SCMI v4 perf protocol (0x13), 3 domains PDP0..2, 13 OPPs (0.806..3.42 GHz). */
+/* CPUCP SCMI v4 perf protocol (0x13), 3 domains PDP0..2, 13 OPPs (0.806..3.42 GHz).
+ * Verified from hamoa.dtsi (cpucp_mbox@17430000/18830000, sram@18b4e000) & live SP11. */
 #define SP11_CPUCP_SCMI_PAGE_BASE   UINT64_C(0x17430000)
 #define SP11_CPUCP_SCMI_PAGE_SIZE   UINT64_C(0x00001000)
+#define SP11_CPUCP_RX_MBOX_BASE     UINT64_C(0x17430000)
+#define SP11_CPUCP_RX_MBOX_SIZE     UINT64_C(0x00010000)
+#define SP11_CPUCP_TX_MBOX_BASE     UINT64_C(0x18830000)
+#define SP11_CPUCP_TX_MBOX_SIZE     UINT64_C(0x00010000)
+#define SP11_CPUCP_TX_DB_CH0_OFF    UINT32_C(0x00000104)
+#define SP11_CPUCP_RX_STAT_OFF      UINT32_C(0x00004400)
+#define SP11_CPUCP_RX_CLEAR_OFF     UINT32_C(0x00004800)
+#define SP11_CPUCP_RX_ENABLE_OFF    UINT32_C(0x00004C00)
+#define SP11_CPUCP_SHMEM_BASE       UINT64_C(0x18B4E000)
+#define SP11_CPUCP_SHMEM_SIZE       UINT32_C(0x00000200)
+#define SP11_CPUCP_SCMI_PROTO_BASE  0x10u
 #define SP11_CPUCP_SCMI_PROTO_PERF  0x13u
 #define SP11_CPUCP_SCMI_DOMAINS     3u
 #define SP11_CPUCP_SCMI_OPP_COUNT   13u
@@ -160,6 +172,29 @@
 #define SP11_SAM_HID_IID_KEYBOARD   1u
 #define SP11_SAM_HID_IID_TOUCHPAD   3u
 #define SP11_SAM_TC_BATTERY         0x02u
+
+/* Verified Hamoa GCC_QUPV3_WRAP0_S2 clock control (Linux gcc-x1e80100.c + SP11 live Q1N1 a2dc45a):
+ * Surface UEFI leaves GCC_QUPV3_WRAP0_S2_CLK gated OFF at handoff, so standalone UniXNU must
+ * vote APCS bit 12 ON and program the 64 MHz engine clock (300 MHz GPLL0_EVEN * 16 / 75) for 4 Mbaud. */
+#define SP11_SAM_GCC_S2_PAGE        UINT64_C(0x00142000)
+#define SP11_SAM_GCC_S2_CBCR_OFF    0x274u      /* GCC + 0x42274, bit 31 = CLK_OFF */
+#define SP11_SAM_GCC_S2_DIV_OFF     0x284u      /* GCC + 0x42284, RO divider (0 = /1) */
+#define SP11_SAM_GCC_S2_RCG_CMD     0x288u      /* GCC + 0x42288, bit 0 = UPDATE */
+#define SP11_SAM_GCC_S2_RCG_CFG     0x28Cu      /* GCC + 0x4228C */
+#define SP11_SAM_GCC_S2_RCG_M       0x290u      /* GCC + 0x42290 */
+#define SP11_SAM_GCC_S2_RCG_N       0x294u      /* GCC + 0x42294 */
+#define SP11_SAM_GCC_S2_RCG_D       0x298u      /* GCC + 0x42298 */
+#define SP11_SAM_GCC_S2_DFS_CMD     0x29Cu      /* GCC + 0x4229C, bit 0 = DFS_EN */
+#define SP11_SAM_GCC_VOTE_PAGE      UINT64_C(0x00152000)
+#define SP11_SAM_GCC_VOTE_OFF       0x020u      /* GCC + 0x52020 APCS_CLK_BRANCH_ENA_VOTE */
+#define SP11_SAM_GCC_GPLL0_VOTE_OFF 0x030u      /* GCC + 0x52030 APCS_GPLL_ENA_VOTE (bit 0 = GPLL0) */
+#define SP11_SAM_GCC_S2_VOTE_BIT    (1u << 12)
+#define SP11_SAM_GCC_CBCR_CLK_OFF   (1u << 31)
+#define SP11_SAM_RCG_CFG_MASK       UINT32_C(0x0010371F)
+#define SP11_SAM_RCG_CFG_64MHZ      UINT32_C(0x00002601) /* GPLL0_EVEN(6)<<8 | DUAL_EDGE(2)<<12 | HID(1) */
+#define SP11_SAM_RCG_M_64MHZ        UINT32_C(0x0010)
+#define SP11_SAM_RCG_N_64MHZ        UINT32_C(0xFFC4)     /* ~(75 - 16) & 0xFFFF */
+#define SP11_SAM_RCG_D_64MHZ        UINT32_C(0xFFB4)     /* ~75 & 0xFFFF */
 
 /* =========================================================================
  * 6. GPU: Adreno X1-85 (chip_id 0x43050c01, gen70500) (Stage 3)

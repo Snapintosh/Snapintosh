@@ -43,6 +43,9 @@ struct Sp11NvmeRootState {
     bool ready = false;
     uint64_t e6First4k = 0;
     uint64_t e6Last4k = 0;
+    uint64_t bootPeLba = 0;
+    uint32_t bootNumEnt = 0;
+    uint32_t bootEntSz = 0;
     uint32_t bootHdrCrc = 0;
     uint32_t bootEntCrc = 0;
     uint32_t bootNumParts = 0;
@@ -189,6 +192,12 @@ extern "C" bool sp11NvmeRootStart(const char **why)
         if (why) *why = "NVMe DMA alloc failed";
         return false;
     }
+    if (gNvme.dmaDesc->prepare() != kIOReturnSuccess) {
+        gNvme.dmaDesc->release();
+        gNvme.dmaDesc = nullptr;
+        if (why) *why = "NVMe DMA prepare failed";
+        return false;
+    }
     IOByteCount segLen = 0;
     IOPhysicalAddress dmaPa = gNvme.dmaDesc->getPhysicalSegment(0, &segLen, 0);
     if (!dmaPa || segLen < SP11_NVME_ARENA_BYTES || (dmaPa & 0xFFFu) != 0u) {
@@ -246,6 +255,9 @@ extern "C" bool sp11NvmeRootStart(const char **why)
 
     gNvme.e6First4k = gNvme.ctrl.write_first_lba / sectorsPer4k;
     gNvme.e6Last4k = ((gNvme.ctrl.write_last_lba + 1u) / sectorsPer4k) - 1u;
+    gNvme.bootPeLba = uint64_t(readLe32(hdrBuf + 72u)) | (uint64_t(readLe32(hdrBuf + 76u)) << 32);
+    gNvme.bootNumEnt = readLe32(hdrBuf + 80u);
+    gNvme.bootEntSz = readLe32(hdrBuf + 84u);
     gNvme.bootHdrCrc = readLe32(hdrBuf + 16u);
     gNvme.bootEntCrc = readLe32(hdrBuf + 88u);
     gNvme.bootNumParts = gNvme.ctrl.gpt_part_count;
@@ -352,9 +364,9 @@ extern "C" unsigned sp11NvmeRootGptCheck(void)
 {
     if (!gNvme.ready)
         return 1u;
-    /* Verify Primary GPT header + entry array CRC32s without mutating ctrl->fence_armed. */
+    /* Verify Primary GPT header + entry array CRC32s and geometry without mutating ctrl->fence_armed. */
     static uint8_t hdrBuf[4096];
-    static uint8_t entBuf[512];
+    static uint8_t entBuf[4096];
     IOLockLock(gNvme.lock);
     int rc = sp11_nvme_read(&gNvme.ctrl, 1u, 1u, hdrBuf);
     if (rc != SP11_NVME_OK) {
@@ -368,6 +380,7 @@ extern "C" unsigned sp11NvmeRootGptCheck(void)
     const uint32_t entSz = readLe32(hdrBuf + 84u);
     const uint32_t ecrc = readLe32(hdrBuf + 88u);
     if (hsz < 92u || hsz > 512u || hcrc != gNvme.bootHdrCrc || ecrc != gNvme.bootEntCrc ||
+        peLba != gNvme.bootPeLba || nEnt != gNvme.bootNumEnt || entSz != gNvme.bootEntSz ||
         entSz != 128u || nEnt == 0u || nEnt > 128u) {
         IOLockUnlock(gNvme.lock);
         return 3u;
