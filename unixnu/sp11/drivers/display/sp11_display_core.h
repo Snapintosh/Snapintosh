@@ -62,6 +62,9 @@
 #define SP11_DP3_INTR_AUX_DONE          (1u << 3)
 #define SP11_DP3_INTR_AUX_ERRORS        ((1u << 6) | (1u << 9) | (1u << 12) | (1u << 15) | \
                                          (1u << 18) | (1u << 21) | (1u << 27))
+#define SP11_DP3_INTR_AUX_ALL           (SP11_DP3_INTR_AUX_DONE | SP11_DP3_INTR_AUX_ERRORS)
+#define SP11_DP3_INTR_STATUS_BITS       0x09249249u
+#define SP11_DP3_INTR_MASK_BITS         (SP11_DP3_INTR_STATUS_BITS << 2)
 #define SP11_DP3_AUX_PHY_CLEAR_A        0x1Fu
 #define SP11_DP3_AUX_PHY_CLEAR_B        0x9Fu
 #define SP11_DP3_AUX_MAX_BYTES          16u
@@ -73,8 +76,12 @@
 #define SP11_DPCD_BL_AUX_SET_CAP        (1u << 1)
 #define SP11_DPCD_BL_BYTE_COUNT_CAP     (1u << 2)
 #define SP11_DPCD_BL_MODE_SET           0x721u
+#define SP11_DPCD_BL_BRIGHTNESS_MSB     0x722u
+#define SP11_DPCD_BL_NITS_SET           0x734u
 #define SP11_DPCD_BL_MODE_MASK          0x03u
 #define SP11_DPCD_BL_MODE_DPCD          0x02u
+#define SP11_DPCD_PWMGEN_BITS_MASK      0x1Fu
+#define SP11_DPCD_BL_FLOOR_PERMILLE     20u
 
 enum sp11_disp_err {
     SP11_DISP_OK          =  0,
@@ -115,9 +122,21 @@ struct sp11_disp_state {
     struct sp11_disp_ops ops;
     bool     probed;
     bool     aux_capable;
+    bool     bl_allow_mode_switch;
     uint32_t hw_version;
     uint32_t current_hz;
-    uint32_t current_bl_12bit;
+    uint32_t current_bl_12bit; /* current raw panel level in [0..bl_max] */
+    uint32_t bl_bits;
+    uint32_t bl_max;
+    uint32_t bl_floor;
+    uint32_t bl_last_intr;
+    uint32_t bl_caps700;       /* packed DPCD 0x700..0x703 (little-endian bytes) */
+    uint32_t bl_regs721_lo;    /* packed DPCD 0x721..0x724 */
+    uint32_t bl_regs725_hi;    /* packed DPCD 0x725..0x726 */
+    uint32_t bl_regs734;       /* packed DPCD 0x734..0x737 (eDP HDR nits, if readable) */
+    int32_t  bl_probe_rc;
+    uint8_t  bl_cap00d;
+    uint8_t  bl_lsb;
     uint8_t  bl_mode_orig;
 };
 
@@ -139,5 +158,24 @@ int sp11_disp_probe_backlight(struct sp11_disp_state *st);
 
 /* Program 12-bit DPCD PWM backlight (0..4095) on DPCD 0x721..0x723 and verify readback. */
 int sp11_disp_set_backlight_12bit(struct sp11_disp_state *st, uint32_t level_12bit);
+
+/* Hamoa APPS_SMMU (0x15000000) Stage-1 4 KiB display scanout window geometry:
+ * 4 x 32 MiB slots at IOVA 0x10000000..0x17FFFFFF plus 1 GiB identity blocks
+ * covering 0x80000000..0xFFFFFFFF (including SP11 UEFI GOP 0xE4800000). */
+#define SP11_DPU_SMMU_WINDOW        UINT32_C(0x10000000)
+#define SP11_DPU_SMMU_SLOTS         4u
+#define SP11_DPU_SMMU_SLOT_BYTES    (32u << 20)
+#define SP11_DPU_SMMU_SLOT_PAGES    (SP11_DPU_SMMU_SLOT_BYTES >> 12)
+#define SP11_DPU_SMMU_SLOT_TABLES   (SP11_DPU_SMMU_SLOT_BYTES >> 21)
+#define SP11_DPU_SMMU_TABLE_PAGES   (2u + SP11_DPU_SMMU_SLOTS * SP11_DPU_SMMU_SLOT_TABLES)
+#define SP11_DPU_SMMU_TABLE_BYTES   (SP11_DPU_SMMU_TABLE_PAGES * 4096u)
+
+/* Initialize the self-referential L1/L2 + identity-mapped GOP + 4-slot L3 pointers. */
+bool sp11_dpu_smmu_init_l1(uint64_t *l1, uint64_t table_pa);
+
+/* Populate one 32 MiB slot's 16 L3 page tables (up to 8192 4 KiB pages).
+ * Returns the slot's base IOVA on success, or 0 on any invalid argument/alignment. */
+uint32_t sp11_dpu_smmu_map_slot(uint64_t *l1, uint32_t slot,
+                                const uint64_t *pages, uint32_t count);
 
 #endif /* SNAP_UNIXNU_SP11_DISPLAY_CORE_H */

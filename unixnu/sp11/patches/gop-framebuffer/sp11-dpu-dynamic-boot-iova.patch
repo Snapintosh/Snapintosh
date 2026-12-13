@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: MIT
+# Capture UEFI boot scanout IOVA/stride dynamically from VIG0/VIG1 and accept SP11's
+# sp11_dpu_smmu_map/sp11_dpu_smmu_state alongside NativeUfs's UFS-hosted SMMU symbols.
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index a26472a..15c6276 100644
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -333,6 +333,8 @@ extern "C" {volatile uint32_t native_legacy_formats[10];}
+ static inline void countFormat(unsigned index) {native_legacy_formats[index]=native_legacy_formats[index]+1;}
+ extern "C" uint32_t native_ufs_dpu_map(unsigned slot,const uint64_t *pages,unsigned count) __attribute__((weak_import));
+ extern "C" volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
++extern "C" uint32_t sp11_dpu_smmu_map(unsigned slot,const uint64_t *pages,unsigned count) __attribute__((weak_import));
++extern "C" volatile uint32_t sp11_dpu_smmu_state __attribute__((weak_import));
+ static void noteSurface(OSObject *surface,IOMemoryDescriptor *memory)
+ {
+     static OSObject *seen[4];
+@@ -691,6 +693,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     IOInterruptEventSource *fenceWakeSource=nullptr;
+     bool directOn=false,directBoot=true;
+     static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018,kBootIova=0xb8000000U,kBootStride=0x2fa0;
++    uint32_t bootIova=kBootIova,bootStride=kBootStride;
+     static void fenceWakeCallback(void *ctx) {
+         auto *d=static_cast<NativeLegacyDisplay *>(ctx);
+         if(d && d->fenceWakeSource)d->fenceWakeSource->interruptOccurred(nullptr,nullptr,0);
+@@ -720,7 +723,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     }
+     void startDirect() {
+         unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
+-        if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return;
++        const bool sp11Ready=(&sp11_dpu_smmu_map && &sp11_dpu_smmu_state && (sp11_dpu_smmu_state>>31));
++        const bool ufsReady=(&native_ufs_dpu_map && &native_ufs_dpu_state && (native_ufs_dpu_state>>31));
++        if(mode<2 || (!sp11Ready && !ufsReady) || !primary)return;
+         IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);
+         mdpMap=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
+         if(memory)memory->release();
+@@ -734,6 +739,11 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+             return;
+         }
+         mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());
++        const uint32_t vig0Addr=mdp[(kVig[0]+0x14)/4],vig1Addr=mdp[(kVig[1]+0x14)/4];
++        const uint32_t vig0Stride=mdp[(kVig[0]+0x24)/4]&0xffffu,vig1Stride=mdp[(kVig[1]+0x24)/4]&0xffffu;
++        if(vig0Addr>=0x80000000u && vig0Addr==vig1Addr && vig0Stride>=4096u && vig0Stride==vig1Stride) {
++            bootIova=vig0Addr;bootStride=vig0Stride;
++        }
+         unsigned sfMode=1;PE_parse_boot_argn("gop-surface-fence",&sfMode,sizeof(sfMode));
+         gopSurfaceFence=(sfMode!=0);
+         unsigned pipeMode=1;PE_parse_boot_argn("gop-direct-pipeline",&pipeMode,sizeof(pipeMode));
+@@ -862,7 +872,8 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+             for(IOByteCount at=0;at<length && offset+at<memory->getLength();at+=4096)directPages[count++]=pa+at;
+             offset+=length;
+         }
+-        const uint32_t iova=ok?native_ufs_dpu_map(unsigned(pick),directPages,count):0;
++        const bool useSp11=(&sp11_dpu_smmu_map && &sp11_dpu_smmu_state && (sp11_dpu_smmu_state>>31));
++        const uint32_t iova=ok?(useSp11?sp11_dpu_smmu_map(unsigned(pick),directPages,count):native_ufs_dpu_map(unsigned(pick),directPages,count)):0;
+         if(!iova){memory->complete();native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}
+         surface->retain();memory->retain();
+         const uint64_t firstPa=count?directPages[0]:0;
+@@ -1285,7 +1296,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         if(latchTimer)latchTimer->cancelTimeout();
+         vsyncPllAnchor=0;
+         if(phase1)lastConfirmedLatchUs=0;
+-        flip(kBootIova,kBootStride);directBoot=true;shownSlot=-1;
++        flip(bootIova,bootStride);directBoot=true;shownSlot=-1;
+         native_legacy_direct[8]=native_legacy_direct[8]+1;
+     }
+     bool vsyncWanted() const {
