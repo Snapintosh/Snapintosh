@@ -108,12 +108,14 @@ def main() -> None:
     # 2. Build libSP11SamHid.a
     sam_frame_o = OUT_DIR / "sam-frame.o"
     sam_parse_o = OUT_DIR / "sam-hid-parse.o"
+    sam_mt2_o = OUT_DIR / "sam-mt2.o"
     sam_bus_o = OUT_DIR / "SP11SamBus.o"
     compile_unit(record, sam_dir / "sam-frame.c", sam_frame_o, [inc_hw, sam_dir], is_c=True)
     compile_unit(record, sam_dir / "sam-hid-parse.c", sam_parse_o, [inc_hw, sam_dir], is_c=True)
+    compile_unit(record, sam_dir / "sam-mt2.c", sam_mt2_o, [inc_hw, sam_dir], is_c=True)
     compile_unit(record, sam_dir / "SP11SamBus.cpp", sam_bus_o, [inc_hw, sam_dir], is_c=False)
     sam_a = OUT_DIR / "libSP11SamHid.a"
-    make_archive(sam_a, [sam_frame_o, sam_parse_o, sam_bus_o])
+    make_archive(sam_a, [sam_frame_o, sam_parse_o, sam_mt2_o, sam_bus_o])
     print(f"SP11SamHid: built {sam_a} ({TRIPLE})")
 
 

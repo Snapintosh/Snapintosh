@@ -21,6 +21,7 @@
 
 #include "sam-frame.h"
 #include "sam-hid-parse.h"
+#include "sam-mt2.h"
 #include "sp11_hw_map.h"
 #include "sp11_nvme_core.h"
 
@@ -571,7 +572,33 @@ static void test_sam_hid_and_battery(void)
     uint8_t ptp2[19] = {0x81u, 0x03u, 0x64u, 0x00u, 0x8Cu, 0x00u, 0x07u, 0xC8u, 0x00u, 0x8Cu, 0x00u, 0, 0, 2u, 0};
     assert(sam_ptp_decode(&ptp, ptp1, sizeof(ptp1), ptr_cb, scroll_cb, &plog) == 1);
     assert(sam_ptp_decode(&ptp, ptp2, sizeof(ptp2), ptr_cb, scroll_cb, &plog) == 1);
-    assert(plog.scrolls == 1u && plog.s1 != 0);
+    assert(plog.scrolls == 1u && plog.s1 == (40 * 65536) / 20);
+
+    /* Non-continuation contact_count==0 must reset mode and release held buttons (commit 33dfcf9) */
+    uint8_t ptp_click[19] = {0x81u, 0x03u, 0x64u, 0x00u, 0x64u, 0x00u, 0, 0, 0, 0, 0, 0x10, 0x00, 1u, 1u};
+    uint8_t ptp_lift[19]  = {0x81u, 0x00u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x20, 0x00, 0u, 0u};
+    assert(sam_ptp_decode(&ptp, ptp_click, sizeof(ptp_click), ptr_cb, scroll_cb, &plog) == 1);
+    assert(ptp.mode == 1u && plog.btn == 1u);
+    assert(sam_ptp_decode(&ptp, ptp_lift, sizeof(ptp_lift), ptr_cb, scroll_cb, &plog) == 1);
+    assert(ptp.mode == 0u && plog.btn == 0u);
+
+    /* Phantom slot-1 (0,0) must not trigger 2-finger mode even if contact_count==2 */
+    uint8_t ptp_phantom[19] = {0x81u, 0x03u, 0x64u, 0x00u, 0x64u, 0x00u, 0x07u, 0x00u, 0x00u, 0x00u, 0x00u, 0x30, 0x00, 2u, 0u};
+    assert(sam_ptp_decode(&ptp, ptp_phantom, sizeof(ptp_phantom), ptr_cb, scroll_cb, &plog) == 1);
+    assert(ptp.mode == 1u);
+
+    /* Hybrid continuation packet (contact_count==0 with matching scan_time after contact_count>=3) keeps mode */
+    uint8_t ptp_3f[19] = {0x81u, 0x03u, 0x64u, 0x00u, 0x64u, 0x00u, 0x07u, 0xC8u, 0x00u, 0x64u, 0x00u, 0x44, 0x01, 3u, 0u};
+    uint8_t ptp_cont[19] = {0x81u, 0x0Bu, 0x30u, 0x01u, 0x64u, 0x00u, 0, 0, 0, 0, 0, 0x44, 0x01, 0u, 0u};
+    assert(sam_ptp_decode(&ptp, ptp_3f, sizeof(ptp_3f), ptr_cb, scroll_cb, &plog) == 1);
+    assert(ptp.mode == 2u && ptp.expect_cont == 1u);
+    assert(sam_ptp_decode(&ptp, ptp_cont, sizeof(ptp_cont), ptr_cb, scroll_cb, &plog) == 1);
+    assert(ptp.mode == 2u && ptp.expect_cont == 0u);
+
+    /* sam_rqid_next_request must skip reserved event IDs 1..38 on wraparound */
+    assert(sam_rqid_next_request(0xFFFFu) == 0u);
+    assert(sam_rqid_next_request(0u) == (SAM_EVENT_ID_COUNT + 1u));
+    assert(!sam_rqid_is_event(sam_rqid_next_request(0u)));
 
     /* 4. Battery decoding (mWh -> mAh conversion + charging state) */
     uint8_t present = 0u, ac = 0u;
@@ -588,10 +615,186 @@ static void test_sam_hid_and_battery(void)
     assert(bio.pct == 80u && bio.amperage_ma > 0 && bio.max_mah > 0u);
 }
 
+struct mock_gcc_s2 {
+    uint32_t s2[0x400 / 4];
+    uint32_t vote[0x100 / 4];
+    uint32_t rcg_writes;
+    bool stick_cbcr;
+    bool stick_rcg_update;
+};
+
+static uint32_t mock_gcc_rd_s2(void *c, uint32_t off)
+{
+    struct mock_gcc_s2 *g = (struct mock_gcc_s2 *)c;
+    assert((off & 3u) == 0u && off < sizeof(g->s2));
+    return g->s2[off / 4u];
+}
+
+static void mock_gcc_wr_s2(void *c, uint32_t off, uint32_t val)
+{
+    struct mock_gcc_s2 *g = (struct mock_gcc_s2 *)c;
+    assert((off & 3u) == 0u && off < sizeof(g->s2));
+    if (off >= SP11_SAM_GCC_S2_RCG_CMD && off <= SP11_SAM_GCC_S2_RCG_D)
+        g->rcg_writes++;
+    if (off == SP11_SAM_GCC_S2_RCG_CMD && (val & 1u) != 0u) {
+        g->s2[off / 4u] = g->stick_rcg_update ? 1u : 0u;
+        return;
+    }
+    g->s2[off / 4u] = val;
+}
+
+static uint32_t mock_gcc_rd_vote(void *c, uint32_t off)
+{
+    struct mock_gcc_s2 *g = (struct mock_gcc_s2 *)c;
+    assert((off & 3u) == 0u && off < sizeof(g->vote));
+    return g->vote[off / 4u];
+}
+
+static void mock_gcc_wr_vote(void *c, uint32_t off, uint32_t val)
+{
+    struct mock_gcc_s2 *g = (struct mock_gcc_s2 *)c;
+    assert((off & 3u) == 0u && off < sizeof(g->vote));
+    g->vote[off / 4u] = val;
+    if (off == SP11_SAM_GCC_VOTE_OFF && !g->stick_cbcr) {
+        if (val & SP11_SAM_GCC_S2_VOTE_BIT)
+            g->s2[SP11_SAM_GCC_S2_CBCR_OFF / 4u] &= ~SP11_SAM_GCC_CBCR_CLK_OFF;
+        else
+            g->s2[SP11_SAM_GCC_S2_CBCR_OFF / 4u] |= SP11_SAM_GCC_CBCR_CLK_OFF;
+    }
+}
+
+static void mock_gcc_delay(void *c, uint32_t us) { (void)c; (void)us; }
+
+static void test_sam_s2_clock_bringup(void)
+{
+    /* Verify 64 MHz plain RCG math matches 300 MHz * 16 / 75 = 64,000,000 Hz */
+    assert(sam_s2_rcg2_decode_hz(SP11_SAM_RCG_CFG_64MHZ, SP11_SAM_RCG_M_64MHZ, SP11_SAM_RCG_N_64MHZ) == 64000000u);
+
+    /* 1. Plain RCG cold start (UEFI leaves CBCR CLK_OFF=1, vote bit 12=0, DFS=0) */
+    struct mock_gcc_s2 g;
+    memset(&g, 0, sizeof(g));
+    g.vote[SP11_SAM_GCC_GPLL0_VOTE_OFF / 4u] = 1u;
+    g.s2[SP11_SAM_GCC_S2_CBCR_OFF / 4u] = SP11_SAM_GCC_CBCR_CLK_OFF;
+    g.s2[SP11_SAM_GCC_S2_RCG_CFG / 4u] = 0xAA000000u; /* preserve unrelated upper bits */
+    struct sam_s2_clk_ops ops = {&g, mock_gcc_rd_s2, mock_gcc_wr_s2, mock_gcc_rd_vote, mock_gcc_wr_vote, mock_gcc_delay};
+    struct sam_s2_clk_result res;
+    assert(sam_s2_enable_clock_64mhz(&ops, &res) == SAM_CLK_OK);
+    assert(res.voted_here == 1u && res.dfs_mode == 0u && res.m_clk_cfg == 0x11u);
+    assert((g.vote[SP11_SAM_GCC_VOTE_OFF / 4u] & SP11_SAM_GCC_S2_VOTE_BIT) != 0u);
+    assert((res.cbcr_after & SP11_SAM_GCC_CBCR_CLK_OFF) == 0u);
+    assert(g.s2[SP11_SAM_GCC_S2_RCG_M / 4u] == SP11_SAM_RCG_M_64MHZ);
+    assert(g.s2[SP11_SAM_GCC_S2_RCG_N / 4u] == SP11_SAM_RCG_N_64MHZ);
+    assert(g.s2[SP11_SAM_GCC_S2_RCG_D / 4u] == SP11_SAM_RCG_D_64MHZ);
+    assert(res.rcg_cfg_after == (0xAA000000u | SP11_SAM_RCG_CFG_64MHZ));
+
+    /* 2. DFS RCG mode: MUST select level without writing any RCG M/N/D/CFG/CMD register */
+    memset(&g, 0, sizeof(g));
+    g.vote[SP11_SAM_GCC_GPLL0_VOTE_OFF / 4u] = 1u;
+    g.s2[SP11_SAM_GCC_S2_CBCR_OFF / 4u] = SP11_SAM_GCC_CBCR_CLK_OFF;
+    g.s2[SP11_SAM_GCC_S2_DFS_CMD / 4u] = 1u;
+    /* Program DFS level 5 = 64 MHz */
+    g.s2[(SP11_SAM_GCC_S2_RCG_CMD + 0x1Cu + 4u * 5u) / 4u] = SP11_SAM_RCG_CFG_64MHZ;
+    g.s2[(SP11_SAM_GCC_S2_RCG_CMD + 0x5Cu + 4u * 5u) / 4u] = SP11_SAM_RCG_M_64MHZ;
+    g.s2[(SP11_SAM_GCC_S2_RCG_CMD + 0x9Cu + 4u * 5u) / 4u] = SP11_SAM_RCG_N_64MHZ;
+    assert(sam_s2_enable_clock_64mhz(&ops, &res) == SAM_CLK_OK);
+    assert(res.dfs_mode == 1u && res.clk_sel == 5u && res.m_clk_cfg == 0x11u);
+    assert(g.rcg_writes == 0u);
+
+    /* 3. Negative fault cases: must fail closed */
+    /* 3a. Bus fault (0xFFFFFFFF) */
+    g.s2[SP11_SAM_GCC_S2_CBCR_OFF / 4u] = 0xFFFFFFFFu;
+    assert(sam_s2_enable_clock_64mhz(&ops, &res) == SAM_CLK_ERR_BUS_FAULT);
+    /* 3b. Non-/1 RO divider */
+    g.s2[SP11_SAM_GCC_S2_CBCR_OFF / 4u] = 0u;
+    g.s2[SP11_SAM_GCC_S2_DIV_OFF / 4u] = 2u;
+    assert(sam_s2_enable_clock_64mhz(&ops, &res) == SAM_CLK_ERR_BAD_DIV);
+    g.s2[SP11_SAM_GCC_S2_DIV_OFF / 4u] = 0u;
+    /* 3c. GPLL0 not voted */
+    g.vote[SP11_SAM_GCC_GPLL0_VOTE_OFF / 4u] = 0u;
+    assert(sam_s2_enable_clock_64mhz(&ops, &res) == SAM_CLK_ERR_GPLL0_OFF);
+    g.vote[SP11_SAM_GCC_GPLL0_VOTE_OFF / 4u] = 1u;
+    /* 3d. CBCR stuck CLK_OFF -> must roll back vote bit 12 */
+    g.vote[SP11_SAM_GCC_VOTE_OFF / 4u] = 0u;
+    g.s2[SP11_SAM_GCC_S2_CBCR_OFF / 4u] = SP11_SAM_GCC_CBCR_CLK_OFF;
+    g.stick_cbcr = true;
+    assert(sam_s2_enable_clock_64mhz(&ops, &res) == SAM_CLK_ERR_CBCR_TMO);
+    assert((g.vote[SP11_SAM_GCC_VOTE_OFF / 4u] & SP11_SAM_GCC_S2_VOTE_BIT) == 0u);
+    g.stick_cbcr = false;
+    /* 3e. RCG UPDATE stuck in plain mode */
+    g.s2[SP11_SAM_GCC_S2_DFS_CMD / 4u] = 0u;
+    g.stick_rcg_update = true;
+    assert(sam_s2_enable_clock_64mhz(&ops, &res) == SAM_CLK_ERR_RCG_TMO);
+    g.stick_rcg_update = false;
+    /* 3f. DFS mode with no 64 MHz level */
+    memset(&g, 0, sizeof(g));
+    g.vote[SP11_SAM_GCC_GPLL0_VOTE_OFF / 4u] = 1u;
+    g.s2[SP11_SAM_GCC_S2_DFS_CMD / 4u] = 1u;
+    assert(sam_s2_enable_clock_64mhz(&ops, &res) == SAM_CLK_ERR_NO_DFS);
+}
+
+struct mt2_log {
+    uint32_t count;
+    size_t last_len;
+    uint8_t last_pkt[SAM_MT2_MAX_REPORT_LEN];
+};
+
+static void mt2_cb(void *ctx, const uint8_t *pkt, size_t len)
+{
+    struct mt2_log *m = (struct mt2_log *)ctx;
+    assert(pkt && len >= SAM_MT2_HEADER_LEN && len <= SAM_MT2_MAX_REPORT_LEN);
+    assert(pkt[0] == 0x02u);
+    m->count++;
+    m->last_len = len;
+    memcpy(m->last_pkt, pkt, len);
+}
+
+static void test_sam_mt2_trackpad(void)
+{
+    size_t dlen = 0u;
+    const uint8_t *desc = sam_mt2_report_descriptor(&dlen);
+    assert(desc != NULL && dlen > 64u);
+
+    struct sam_mt2_state st;
+    sam_mt2_init(&st);
+
+    /* AppleMultitouchDriver feature-report length query handshake */
+    const uint8_t q[2] = {0x01u, 0xD9u};
+    sam_mt2_handle_set_report(&st, 0x01u, q, sizeof(q));
+    uint8_t rbuf[80];
+    assert(sam_mt2_handle_get_report(&st, 0x01u, rbuf, sizeof(rbuf)) == 5u && rbuf[1] == 0xD9u && rbuf[3] == 0x10u);
+    assert(sam_mt2_handle_get_report(&st, 0xD9u, rbuf, sizeof(rbuf)) == 17u);
+    assert(sam_mt2_handle_get_report(&st, 0xDBu, rbuf, sizeof(rbuf)) == 74u);
+    assert(sam_mt2_handle_get_report(&st, 0xFEu, rbuf, sizeof(rbuf)) == 0u);
+
+    /* 1-finger touch, move, physical click, and lift */
+    struct mt2_log mlog = {0};
+    uint8_t f_down[19] = {0x81u, 0x03u, 0x20u, 0x04u, 0x10u, 0x02u, 0, 0, 0, 0, 0, 0x10, 0x00, 1u, 0u};
+    uint8_t f_click[19] = {0x81u, 0x03u, 0x40u, 0x04u, 0x30u, 0x02u, 0, 0, 0, 0, 0, 0x20, 0x00, 1u, 1u};
+    uint8_t f_up[19] = {0x81u, 0x00u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x30, 0x00, 0u, 0u};
+    assert(sam_mt2_feed_ptp(&st, f_down, sizeof(f_down), 100u, mt2_cb, &mlog) == 1);
+    assert(mlog.count >= 1u && mlog.last_len == SAM_MT2_HEADER_LEN + SAM_MT2_FINGER_LEN);
+    assert(sam_mt2_feed_ptp(&st, f_click, sizeof(f_click), 108u, mt2_cb, &mlog) == 1);
+    assert(mlog.last_pkt[1] == 1u);
+    assert(sam_mt2_feed_ptp(&st, f_up, sizeof(f_up), 116u, mt2_cb, &mlog) == 1);
+    assert(mlog.last_pkt[1] == 0u);
+
+    /* 3-finger gesture via hybrid primary + continuation packet (matching scan_time 0x0144) */
+    uint8_t f3_a[19] = {0x81u, 0x03u, 0x64u, 0x00u, 0x64u, 0x00u, 0x07u, 0xC8u, 0x00u, 0x64u, 0x00u, 0x44, 0x01, 3u, 0u};
+    uint8_t f3_b[19] = {0x81u, 0x0Bu, 0x2Cu, 0x01u, 0x64u, 0x00u, 0, 0, 0, 0, 0, 0x44, 0x01, 0u, 0u};
+    assert(sam_mt2_feed_ptp(&st, f3_a, sizeof(f3_a), 200u, mt2_cb, &mlog) == 1);
+    assert(sam_mt2_feed_ptp(&st, f3_b, sizeof(f3_b), 201u, mt2_cb, &mlog) == 1);
+    assert(st.stat_max_mt2_fingers == 3u && st.stat_cont_matched == 1u);
+
+    sam_mt2_release_all(&st, 220u, mt2_cb, &mlog);
+    assert(st.was_active == 0u);
+}
+
 int main(void)
 {
     test_nvme_and_gpt_fence();
     test_sam_hid_and_battery();
-    printf("PASS: SP11 Stage 2 NVMe core, CRC32 GPT fence, fault controls, and SAM HID/battery verified\n");
+    test_sam_s2_clock_bringup();
+    test_sam_mt2_trackpad();
+    printf("PASS: SP11 Stage 2 NVMe core, CRC32 GPT fence, SAM HID/battery, GCC S2 64 MHz clock, and Apple MT2 trackpad verified\n");
     return 0;
 }

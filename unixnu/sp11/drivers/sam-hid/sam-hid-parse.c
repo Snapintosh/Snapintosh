@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "sam-hid-parse.h"
+#include "sp11_hw_map.h"
 
 static int has_key(const uint8_t *arr, uint8_t n, uint8_t usage)
 {
@@ -98,10 +99,8 @@ int sam_ptp_decode(struct sam_ptp_state *st, const uint8_t *report, size_t len,
     if (!st || !report || len < 15u || report[0] != 0x81u)
         return 0;
 
+    uint16_t scan_time = le16_at(report, 11u);
     uint8_t contact_count = report[13] & 0x7Fu;
-    /* Hybrid continuation packet (extra fingers 3..5): ignore to avoid double-counting. */
-    if (contact_count == 0u)
-        return 1;
 
     uint8_t f0 = report[1];
     uint8_t conf0 = f0 & 1u, tip0 = (f0 >> 1) & 1u, id0 = (f0 >> 2) & 0x3Fu;
@@ -109,16 +108,45 @@ int sam_ptp_decode(struct sam_ptp_state *st, const uint8_t *report, size_t len,
     int32_t y0 = (int32_t)le16_at(report, 4u);
 
     uint8_t f1 = report[6];
-    uint8_t conf1 = f1 & 1u, tip1 = (f1 >> 1) & 1u;
+    uint8_t conf1 = f1 & 1u, tip1 = (f1 >> 1) & 1u, id1 = (f1 >> 2) & 0x3Fu;
     int32_t x1 = (int32_t)le16_at(report, 7u);
     int32_t y1 = (int32_t)le16_at(report, 9u);
 
+    /* Hybrid continuation packet (extra fingers 3..5) ONLY occurs immediately after a primary
+     * packet with contact_count >= 3 and matching scan_time. Any other contact_count == 0 frame
+     * means 0 fingers are on the pad and must fall through to reset mode and release buttons. */
+    if (contact_count == 0u) {
+        if (st->expect_cont > 0u && scan_time == st->cont_scan_time) {
+            st->expect_cont--;
+            return 1;
+        }
+        st->expect_cont = 0u;
+    } else if (contact_count >= 3u) {
+        st->expect_cont = (contact_count > 4u) ? 2u : 1u;
+        st->cont_scan_time = scan_time;
+    } else {
+        st->expect_cont = 0u;
+    }
+
     uint8_t phys_btn = report[14] & 0x07u;
-    uint8_t active0 = (tip0 && conf0) ? 1u : 0u;
-    uint8_t active1 = (tip1 && conf1) ? 1u : 0u;
+    /* Slot 0 is only valid when contact_count >= 1; Slot 1 is only valid when contact_count >= 2.
+     * Reject duplicate contact IDs or uninitialized (0,0) phantom slot-1 entries so stale buffer
+     * bytes from prior 2-finger frames never falsely lock 2-finger scroll/right-click mode. */
+    uint8_t active0 = (contact_count >= 1u && tip0 && conf0) ? 1u : 0u;
+    uint8_t active1 = (contact_count >= 2u && tip1 && conf1 &&
+                       !(active0 && id1 == id0) && !(x1 == 0 && y1 == 0)) ? 1u : 0u;
+
+    /* Preserve an active 1-finger click-drag (thumb resting on clickpad while moving primary finger). */
+    if (active0 && active1 && st->mode == 1u && (st->prev_buttons & 1u) && (phys_btn & 1u)) {
+        if (id0 == st->prev_id0)
+            active1 = 0u;
+        else if (id1 == st->prev_id0)
+            active0 = 0u;
+    }
+
     uint8_t active = active0 + active1;
 
-    if (active >= 2u || (contact_count >= 2u && active0 && active1)) {
+    if (active >= 2u) {
         int32_t mx = (x0 + x1) / 2;
         int32_t my = (y0 + y1) / 2;
         /* Physical click with 2 fingers down -> secondary (right) click. */
@@ -128,24 +156,26 @@ int sam_ptp_decode(struct sam_ptp_state *st, const uint8_t *report, size_t len,
                 ptr_emit(ctx, 0, 0, out_btn);
             st->prev_buttons = (uint8_t)out_btn;
         }
-        if (st->mode == 2u) {
+        if (st->mode == 2u && id0 == st->prev_id0 && id1 == st->prev_id1) {
             int32_t dmx = mx - st->prev_x;
             int32_t dmy = my - st->prev_y;
             if (dmx > -400 && dmx < 400 && dmy > -400 && dmy < 400 && (dmx != 0 || dmy != 0)) {
-                /* 16.16 fixed-point scroll ticks: ~10 pad units per scroll tick for smooth trackpad scrolling. */
-                int32_t v_fixed = (dmy * 65536) / 10;
-                int32_t h_fixed = (dmx * 65536) / 10;
+                /* 16.16 fixed-point scroll ticks: ~20 pad units per scroll notch (verified live). */
+                int32_t v_fixed = (dmy * 65536) / 20;
+                int32_t h_fixed = (dmx * 65536) / 20;
                 if (scroll_emit)
                     scroll_emit(ctx, v_fixed, h_fixed);
             }
         }
         st->mode = 2u;
+        st->prev_id0 = id0;
+        st->prev_id1 = id1;
         st->prev_x = mx;
         st->prev_y = my;
     } else if (active == 1u) {
         int32_t cx = active0 ? x0 : x1;
         int32_t cy = active0 ? y0 : y1;
-        uint8_t cid = active0 ? id0 : ((f1 >> 2) & 0x3Fu);
+        uint8_t cid = active0 ? id0 : id1;
         int32_t dx = 0, dy = 0;
         if (st->mode == 1u && cid == st->prev_id0) {
             int32_t raw_dx = cx - st->prev_x;
@@ -307,4 +337,124 @@ void sam_bat_compute_iokit(const struct sam_bat_bix *bix, int have_bix,
                 out->time_remaining_min = (int32_t)(((uint64_t)(out->max_mah - out->current_mah) * 60ULL) / (uint64_t)rate_ma);
         }
     }
+}
+
+uint32_t sam_s2_rcg2_decode_hz(uint32_t cfg, uint32_t m_reg, uint32_t n_reg)
+{
+    uint32_t src_sel = (cfg >> 8) & 0x7u;
+    uint64_t hz = 0u;
+    if (src_sel == 0u)
+        hz = 19200000ULL;      /* XO */
+    else if (src_sel == 1u)
+        hz = 600000000ULL;     /* GPLL0_MAIN */
+    else if (src_sel == 6u)
+        hz = 300000000ULL;     /* GPLL0_EVEN (GPLL0 / 2) */
+    else
+        return 0u;
+
+    uint32_t hid = cfg & 0x1Fu;
+    if (hid != 0u)
+        hz = (hz * 2ULL) / (uint64_t)(hid + 1u);
+
+    if (((cfg >> 12) & 0x3u) != 0u) {
+        uint32_t m = m_reg & 0xFFFFu;
+        uint32_t n = ((~n_reg) & 0xFFFFu) + m;
+        if (n == 0u || m == 0u)
+            return 0u;
+        hz = (hz * (uint64_t)m) / (uint64_t)n;
+    }
+    return (hz > 0xFFFFFFFFULL) ? 0u : (uint32_t)hz;
+}
+
+int sam_s2_enable_clock_64mhz(const struct sam_s2_clk_ops *ops, struct sam_s2_clk_result *res)
+{
+    if (!ops || !ops->rd_s2 || !ops->wr_s2 || !ops->rd_vote || !ops->wr_vote || !ops->delay_us || !res)
+        return SAM_CLK_ERR_ARGS;
+
+    res->cbcr_before = 0u;
+    res->cbcr_after = 0u;
+    res->rcg_cfg_after = 0u;
+    res->dfs_cmd = 0u;
+    res->m_clk_cfg = 0x11u;
+    res->voted_here = 0u;
+    res->dfs_mode = 0u;
+    res->clk_sel = 0u;
+
+    uint32_t vote = ops->rd_vote(ops->ctx, SP11_SAM_GCC_VOTE_OFF);
+    uint32_t gpll0_vote = ops->rd_vote(ops->ctx, SP11_SAM_GCC_GPLL0_VOTE_OFF);
+    uint32_t cbcr = ops->rd_s2(ops->ctx, SP11_SAM_GCC_S2_CBCR_OFF);
+    uint32_t div = ops->rd_s2(ops->ctx, SP11_SAM_GCC_S2_DIV_OFF);
+    uint32_t dfs = ops->rd_s2(ops->ctx, SP11_SAM_GCC_S2_DFS_CMD);
+    res->cbcr_before = cbcr;
+    res->dfs_cmd = dfs;
+
+    if (vote == 0xFFFFFFFFu || gpll0_vote == 0xFFFFFFFFu ||
+        cbcr == 0xFFFFFFFFu || div == 0xFFFFFFFFu || dfs == 0xFFFFFFFFu)
+        return SAM_CLK_ERR_BUS_FAULT;
+    if ((div & 0xFu) != 0u)
+        return SAM_CLK_ERR_BAD_DIV;
+    if ((gpll0_vote & 1u) == 0u)
+        return SAM_CLK_ERR_GPLL0_OFF;
+
+    /* Vote GCC_QUPV3_WRAP0_S2_CLK ON via APCS bit 12 and wait for CBCR CLK_OFF to clear. */
+    if ((vote & SP11_SAM_GCC_S2_VOTE_BIT) == 0u) {
+        ops->wr_vote(ops->ctx, SP11_SAM_GCC_VOTE_OFF, vote | SP11_SAM_GCC_S2_VOTE_BIT);
+        res->voted_here = 1u;
+    }
+    for (unsigned i = 0u; i < 50u; i++) {
+        cbcr = ops->rd_s2(ops->ctx, SP11_SAM_GCC_S2_CBCR_OFF);
+        if ((cbcr & SP11_SAM_GCC_CBCR_CLK_OFF) == 0u)
+            break;
+        ops->delay_us(ops->ctx, 100u);
+    }
+    res->cbcr_after = cbcr;
+    if ((cbcr & SP11_SAM_GCC_CBCR_CLK_OFF) != 0u) {
+        if (res->voted_here) {
+            uint32_t cur = ops->rd_vote(ops->ctx, SP11_SAM_GCC_VOTE_OFF);
+            ops->wr_vote(ops->ctx, SP11_SAM_GCC_VOTE_OFF, cur & ~SP11_SAM_GCC_S2_VOTE_BIT);
+            res->voted_here = 0u;
+        }
+        return SAM_CLK_ERR_CBCR_TMO;
+    }
+
+    if ((dfs & 1u) != 0u) {
+        /* DFS RCG: never write RCG M/N/D/CFG; locate an exact 4 Mbaud (64 MHz * k) firmware level. */
+        res->dfs_mode = 1u;
+        res->rcg_cfg_after = ops->rd_s2(ops->ctx, SP11_SAM_GCC_S2_RCG_CFG);
+        for (uint8_t lv = 0u; lv < 8u; lv++) {
+            uint32_t lcfg = ops->rd_s2(ops->ctx, SP11_SAM_GCC_S2_RCG_CMD + 0x1Cu + 4u * lv);
+            uint32_t lm   = ops->rd_s2(ops->ctx, SP11_SAM_GCC_S2_RCG_CMD + 0x5Cu + 4u * lv);
+            uint32_t ln   = ops->rd_s2(ops->ctx, SP11_SAM_GCC_S2_RCG_CMD + 0x9Cu + 4u * lv);
+            uint32_t hz   = sam_s2_rcg2_decode_hz(lcfg, lm, ln);
+            if (hz >= SP11_SAM_UART2_SRC_CLK_HZ && (hz % SP11_SAM_UART2_SRC_CLK_HZ) == 0u) {
+                uint32_t eng_div = hz / SP11_SAM_UART2_SRC_CLK_HZ;
+                if (eng_div >= 1u && eng_div <= 0xFFFu) {
+                    res->clk_sel = lv;
+                    res->m_clk_cfg = (eng_div << 4) | 1u;
+                    return SAM_CLK_OK;
+                }
+            }
+        }
+        return SAM_CLK_ERR_NO_DFS;
+    }
+
+    /* Plain RCG (verified live on SP11 in commit a2dc45a): program 64 MHz and latch UPDATE. */
+    uint32_t old_cfg = ops->rd_s2(ops->ctx, SP11_SAM_GCC_S2_RCG_CFG);
+    ops->wr_s2(ops->ctx, SP11_SAM_GCC_S2_RCG_M, SP11_SAM_RCG_M_64MHZ);
+    ops->wr_s2(ops->ctx, SP11_SAM_GCC_S2_RCG_N, SP11_SAM_RCG_N_64MHZ);
+    ops->wr_s2(ops->ctx, SP11_SAM_GCC_S2_RCG_D, SP11_SAM_RCG_D_64MHZ);
+    ops->wr_s2(ops->ctx, SP11_SAM_GCC_S2_RCG_CFG,
+               (old_cfg & ~SP11_SAM_RCG_CFG_MASK) | SP11_SAM_RCG_CFG_64MHZ);
+    ops->wr_s2(ops->ctx, SP11_SAM_GCC_S2_RCG_CMD, 1u);
+    for (unsigned i = 0u; i < 50u; i++) {
+        if ((ops->rd_s2(ops->ctx, SP11_SAM_GCC_S2_RCG_CMD) & 1u) == 0u)
+            break;
+        ops->delay_us(ops->ctx, 100u);
+    }
+    res->rcg_cfg_after = ops->rd_s2(ops->ctx, SP11_SAM_GCC_S2_RCG_CFG);
+    if ((ops->rd_s2(ops->ctx, SP11_SAM_GCC_S2_RCG_CMD) & 1u) != 0u)
+        return SAM_CLK_ERR_RCG_TMO;
+
+    res->m_clk_cfg = (1u << 4) | 1u; /* divider=1, enabled=1 -> 64 MHz / 16 = 4,000,000 baud */
+    return SAM_CLK_OK;
 }

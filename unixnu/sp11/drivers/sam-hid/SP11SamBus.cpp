@@ -29,10 +29,13 @@ extern "C" {
 #define SAM_LOG "SP11SamHid: "
 
 enum {
+    GENI_CGC_CTRL        = 0x028,
     GENI_STATUS          = 0x040,
     GENI_SER_M_CLK_CFG   = 0x048,
     GENI_SER_S_CLK_CFG   = 0x04C,
+    GENI_IF_DISABLE_RO   = 0x064,
     GENI_FW_REV_RO       = 0x068,
+    GENI_CLK_SEL         = 0x07C,
     UART_LOOPBACK_CFG    = 0x22C,
     SE_GENI_BYTE_GRAN    = 0x254,
     SE_DMA_MODE_EN       = 0x258,
@@ -55,16 +58,24 @@ enum {
     GENI_M_IRQ_EN        = 0x614,
     GENI_M_IRQ_CLEAR     = 0x618,
     GENI_S_CMD0          = 0x630,
+    GENI_S_CMD_CTRL      = 0x634,
     GENI_S_IRQ_EN        = 0x644,
     GENI_S_IRQ_CLEAR     = 0x648,
     GENI_TX_FIFOn        = 0x700,
     GENI_RX_FIFOn        = 0x780,
     GENI_RX_FIFO_STATUS  = 0x804,
+    GENI_RX_WATERMARK    = 0x810,
+    GENI_RX_RFR_WATERMARK = 0x814,
+    GENI_IOS             = 0x908,
+    SE_HW_PARAM_1        = 0xE28,
+    SE_DMA_CGC_CTRL      = 0xE30,
 };
 
 static const uint32_t kGeniProtoUart = 2u;
 static const uint32_t kMCmdActive    = 1u << 0;
 static const uint32_t kSCmdActive    = 1u << 12;
+static const uint32_t kSCmdAbort     = 1u << 1;
+static const uint32_t kSCmdCancel    = 1u << 2;
 static const uint32_t kUartStartTx   = 1u << 27;
 static const uint32_t kUartStartRead = 1u << 27;
 static const uint32_t kMCmdDone      = 1u << 0;
@@ -77,6 +88,7 @@ static const uint8_t kTidKip  = 0x02u;
 static const uint8_t kTcSam   = 0x01u;
 static const uint8_t kTcBat   = 0x02u;
 static const uint8_t kTcHid   = 0x15u;
+static const uint8_t kTcReg   = 0x21u;
 
 /* Decoded HID event pushed into the lock-free ring for IOHIDFamily consumption. */
 enum sp11_sam_event_kind {
@@ -115,9 +127,13 @@ public:
 private:
     uint32_t rd32(uint32_t off) const { return *reinterpret_cast<volatile const uint32_t *>(fMmio + off); }
     void wr32(uint32_t off, uint32_t v) { *reinterpret_cast<volatile uint32_t *>(fMmio + off) = v; }
+    bool enableS2Clock();
     bool initUart();
     bool txBytes(const uint8_t *buf, size_t len);
     void sendCommand(uint8_t tc, uint8_t tid, uint8_t iid, uint8_t cid, const uint8_t *data, size_t len);
+    void enableHidEvents();
+    void ensurePtpMode();
+    void publishStats();
     void drainAndParse();
     void pollBattery();
     void pushEvent(uint32_t kind, int32_t a, int32_t b, uint32_t c);
@@ -140,16 +156,30 @@ private:
     struct sam_ptp_state fPtp;
     struct sam_bat_bix fBix;
     struct sam_bat_bst fBst;
+    struct sam_s2_clk_result fClkRes;
     bool fHaveBix = false;
     bool fHaveBst = false;
     bool fPtpConfirmed = false;
+    bool fSwitch85Seen = false;
     bool fStopping = false;
     uint8_t fBatPresent = 1u;
     uint8_t fAcOnline = 0u;
     uint8_t fSeq = 1u;
+    uint8_t fMode84 = 0xFFu;
+    uint8_t fSwitch85 = 0xFFu;
+    uint8_t fLastRid = 0u;
+    uint8_t fLastLen = 0u;
     uint16_t fRqid = 0x100u;
     uint32_t fPollTicks = 0u;
+    uint32_t fBatPollCount = 0u;
     uint32_t fFrames = 0u;
+    uint32_t fLastPollFrames = 0u;
+    uint32_t fIdlePolls = 0u;
+    uint32_t fKbdReports = 0u;
+    uint32_t fPtrReports = 0u;
+    uint32_t fPtp81Reports = 0u;
+    uint32_t fMouse02Reports = 0u;
+    uint32_t fPtpRetries = 0u;
     uint32_t fDroppedEvents = 0u;
 
     struct sp11_sam_event fRing[256];
@@ -249,6 +279,8 @@ struct sp11_sam_hid_sink {
     void (*on_key)(void *ctx, uint32_t page, uint32_t usage, uint32_t down);
     void (*on_ptr)(void *ctx, int32_t dx, int32_t dy, uint32_t buttons);
     void (*on_scroll)(void *ctx, int32_t axis1_fixed, int32_t axis2_fixed);
+    void *mt2_ctx;
+    void (*on_ptp_raw)(void *mt2_ctx, const uint8_t *data, size_t len);
 };
 
 static struct sp11_sam_hid_sink gSamHidSink = {};
@@ -284,6 +316,59 @@ void SP11SamBus::onScrollEmit(void *ctx, int32_t axis1_fixed, int32_t axis2_fixe
         gSamHidSink.on_scroll(gSamHidSink.ctx, axis1_fixed, axis2_fixed);
 }
 
+struct sp11_sam_gcc_ctx {
+    volatile uint8_t *s2_va;
+    volatile uint8_t *vote_va;
+};
+
+static uint32_t samGccRdS2(void *c, uint32_t off)
+{
+    return *reinterpret_cast<volatile const uint32_t *>(static_cast<struct sp11_sam_gcc_ctx *>(c)->s2_va + off);
+}
+static void samGccWrS2(void *c, uint32_t off, uint32_t v)
+{
+    *reinterpret_cast<volatile uint32_t *>(static_cast<struct sp11_sam_gcc_ctx *>(c)->s2_va + off) = v;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+static uint32_t samGccRdVote(void *c, uint32_t off)
+{
+    return *reinterpret_cast<volatile const uint32_t *>(static_cast<struct sp11_sam_gcc_ctx *>(c)->vote_va + off);
+}
+static void samGccWrVote(void *c, uint32_t off, uint32_t v)
+{
+    *reinterpret_cast<volatile uint32_t *>(static_cast<struct sp11_sam_gcc_ctx *>(c)->vote_va + off) = v;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+static void samGccDelayUs(void *, uint32_t us) { IODelay(us); }
+
+bool SP11SamBus::enableS2Clock()
+{
+    IOMemoryDescriptor *s2Desc = IOMemoryDescriptor::withPhysicalAddress(
+        (IOPhysicalAddress)SP11_SAM_GCC_S2_PAGE, 0x1000u, kIODirectionInOut);
+    IOMemoryDescriptor *voteDesc = IOMemoryDescriptor::withPhysicalAddress(
+        (IOPhysicalAddress)SP11_SAM_GCC_VOTE_PAGE, 0x1000u, kIODirectionInOut);
+    IOMemoryMap *s2Map = s2Desc ? s2Desc->map(kIOMapInhibitCache) : nullptr;
+    IOMemoryMap *voteMap = voteDesc ? voteDesc->map(kIOMapInhibitCache) : nullptr;
+    int rc = SAM_CLK_ERR_ARGS;
+    if (s2Map && voteMap) {
+        struct sp11_sam_gcc_ctx ctx = {
+            reinterpret_cast<volatile uint8_t *>(s2Map->getVirtualAddress()),
+            reinterpret_cast<volatile uint8_t *>(voteMap->getVirtualAddress()),
+        };
+        struct sam_s2_clk_ops ops = {&ctx, samGccRdS2, samGccWrS2, samGccRdVote, samGccWrVote, samGccDelayUs};
+        rc = sam_s2_enable_clock_64mhz(&ops, &fClkRes);
+    }
+    if (voteMap) voteMap->release();
+    if (s2Map) s2Map->release();
+    if (voteDesc) voteDesc->release();
+    if (s2Desc) s2Desc->release();
+
+    IOLog(SAM_LOG "GCC_QUPV3_WRAP0_S2 clock rc=%d cbcr=0x%08x->0x%08x rcg=0x%08x dfs=0x%08x sel=%u mclk=0x%x\n",
+          rc, fClkRes.cbcr_before, fClkRes.cbcr_after, fClkRes.rcg_cfg_after,
+          fClkRes.dfs_cmd, (unsigned)fClkRes.clk_sel, fClkRes.m_clk_cfg);
+    return rc == SAM_CLK_OK;
+}
+
 bool SP11SamBus::initUart()
 {
     uint32_t fw = rd32(GENI_FW_REV_RO);
@@ -292,8 +377,34 @@ bool SP11SamBus::initUart()
         IOLog(SAM_LOG "refusing GENI SE2 proto=%u fw=0x%08x (expected UART=2)\n", proto, fw);
         return false;
     }
+    if (rd32(GENI_IF_DISABLE_RO) & 1u) {
+        IOLog(SAM_LOG "refusing GENI SE2: FIFO interface disabled\n");
+        return false;
+    }
+
+    /* If UEFI left RX running in DMA mode, cancel S_CMD before switching to FIFO mode. */
+    if ((rd32(GENI_STATUS) & kSCmdActive) && (rd32(SE_DMA_MODE_EN) & 1u)) {
+        wr32(GENI_S_IRQ_CLEAR, 0xFFFFFFFFu);
+        wr32(GENI_S_CMD_CTRL, kSCmdCancel);
+        for (int i = 0; i < 500 && (rd32(GENI_STATUS) & kSCmdActive); i++)
+            IODelay(10);
+        if (rd32(GENI_STATUS) & kSCmdActive) {
+            wr32(GENI_S_CMD_CTRL, kSCmdAbort);
+            for (int i = 0; i < 500 && (rd32(GENI_STATUS) & kSCmdActive); i++)
+                IODelay(10);
+        }
+    }
+
+    uint32_t rx_depth = (rd32(SE_HW_PARAM_1) >> 16) & 0x3Fu;
+    if (rx_depth < 4u)
+        rx_depth = 16u;
+
     wr32(GENI_M_IRQ_EN, 0u);
     wr32(GENI_S_IRQ_EN, 0u);
+    wr32(GENI_M_IRQ_CLEAR, 0xFFFFFFFFu);
+    wr32(GENI_S_IRQ_CLEAR, 0xFFFFFFFFu);
+    wr32(GENI_CGC_CTRL, rd32(GENI_CGC_CTRL) | 0x7Fu);
+    wr32(SE_DMA_CGC_CTRL, rd32(SE_DMA_CGC_CTRL) | 0xFu);
     wr32(SE_DMA_MODE_EN, 0u);
     wr32(SE_GENI_BYTE_GRAN, 0u);
     wr32(UART_LOOPBACK_CFG, 0u);
@@ -310,14 +421,21 @@ bool SP11SamBus::initUart()
     wr32(UART_RX_PARITY_CFG, 0u);
     wr32(UART_RX_STALE_CNT, 160u);
     wr32(UART_MANUAL_RFR, 0u);
-    if (!(rd32(GENI_SER_M_CLK_CFG) & 1u))
-        wr32(GENI_SER_M_CLK_CFG, rd32(GENI_SER_M_CLK_CFG) | 1u);
-    if (!(rd32(GENI_SER_S_CLK_CFG) & 1u))
-        wr32(GENI_SER_S_CLK_CFG, rd32(GENI_SER_S_CLK_CFG) | 1u);
+    wr32(GENI_RX_WATERMARK, 2u);
+    wr32(GENI_RX_RFR_WATERMARK, rx_depth - 2u);
+    if (fClkRes.dfs_mode)
+        wr32(GENI_CLK_SEL, fClkRes.clk_sel & 0x7u);
+    /* Explicitly program divider=1, enabled=1 (0x11) -> 64 MHz / (1 * 16) = 4,000,000 baud. */
+    uint32_t clk_cfg = fClkRes.m_clk_cfg ? fClkRes.m_clk_cfg : 0x11u;
+    wr32(GENI_SER_M_CLK_CFG, clk_cfg);
+    wr32(GENI_SER_S_CLK_CFG, clk_cfg);
     if (!(rd32(GENI_STATUS) & kSCmdActive)) {
         wr32(GENI_S_IRQ_CLEAR, 0xFFFFFFFFu);
         wr32(GENI_S_CMD0, kUartStartRead);
     }
+    IOLog(SAM_LOG "GENI SE2 fw=0x%08x st=0x%08x mclk=0x%x sclk=0x%x ios=0x%08x rx_depth=%u\n",
+          fw, rd32(GENI_STATUS), rd32(GENI_SER_M_CLK_CFG), rd32(GENI_SER_S_CLK_CFG),
+          rd32(GENI_IOS), rx_depth);
     return true;
 }
 
@@ -356,9 +474,76 @@ void SP11SamBus::sendCommand(uint8_t tc, uint8_t tid, uint8_t iid, uint8_t cid,
 {
     uint8_t wire[80];
     size_t written = 0u;
-    struct sam_command cmd = {tc, tid, kTidHost, iid, fRqid++, cid};
+    fRqid = sam_rqid_next_request(fRqid);
+    struct sam_command cmd = {tc, tid, kTidHost, iid, fRqid, cid};
     if (sam_build_command(wire, sizeof(wire), SAM_FRAME_DATA_SEQ, fSeq++, &cmd, data, len, &written) == SAM_OK)
         (void)txBytes(wire, written);
+}
+
+void SP11SamBus::enableHidEvents()
+{
+    /* Register KIP/SAM HID event sources for keyboard (iid=1) and touchpad (iid=3) via TC=0x21 CID=0x01. */
+    const uint8_t ev_kbd[5] = {kTcHid, 0u, kTcHid, 0u, SP11_SAM_HID_IID_KEYBOARD};
+    const uint8_t ev_tpd[5] = {kTcHid, 0u, kTcHid, 0u, SP11_SAM_HID_IID_TOUCHPAD};
+    sendCommand(kTcReg, kTidKip, 0u, 0x01u, ev_kbd, sizeof(ev_kbd));
+    IOSleep(15); drainAndParse();
+    sendCommand(kTcReg, kTidKip, 0u, 0x01u, ev_tpd, sizeof(ev_tpd));
+    IOSleep(25); drainAndParse();
+}
+
+void SP11SamBus::publishStats()
+{
+    OSDictionary *d = OSDictionary::withCapacity(12);
+    if (!d)
+        return;
+    auto put = [d](const char *key, uint64_t val) {
+        if (OSNumber *n = OSNumber::withNumber(val, 32)) {
+            d->setObject(key, n);
+            n->release();
+        }
+    };
+    put("Frames", fFrames);
+    put("KbdReports", fKbdReports);
+    put("PtrReports", fPtrReports);
+    put("Ptp81Reports", fPtp81Reports);
+    put("Mouse02Reports", fMouse02Reports);
+    put("LastRid", fLastRid);
+    put("LastLen", fLastLen);
+    put("Mode84", fMode84);
+    put("Switch85", fSwitch85);
+    put("PtpConfirmed", fPtpConfirmed ? 1u : 0u);
+    put("PtpRetries", fPtpRetries);
+    put("SinkHasMt2", (__atomic_load_n(&gSamHidSinkReady, __ATOMIC_ACQUIRE) && gSamHidSink.on_ptp_raw) ? 1u : 0u);
+    setProperty("SP11SamStats", d);
+    d->release();
+}
+
+void SP11SamBus::ensurePtpMode()
+{
+    /* Switch Surface Pro 11 Type Cover touchpad (iid=3) into Windows Precision Touchpad mode:
+     * SET_FEATURE 0x84=0x03 (Input Mode = PTP) and 0x85=0x03 (Surface + Button switches),
+     * paced by 25 ms so the KIP MCU commits 0x84 before receiving 0x85, then read back both. */
+    const uint8_t ptp_mode[2]   = {0x84u, 0x03u};
+    const uint8_t ptp_switch[2] = {0x85u, 0x03u};
+    const uint8_t get_mode[1]   = {0x84u};
+    const uint8_t get_switch[1] = {0x85u};
+    fPtpRetries++;
+    sendCommand(kTcHid, kTidKip, SP11_SAM_HID_IID_TOUCHPAD, 0x03u, ptp_mode, sizeof(ptp_mode));
+    IOSleep(25); drainAndParse();
+    sendCommand(kTcHid, kTidKip, SP11_SAM_HID_IID_TOUCHPAD, 0x03u, ptp_switch, sizeof(ptp_switch));
+    IOSleep(25); drainAndParse();
+    sendCommand(kTcHid, kTidKip, SP11_SAM_HID_IID_TOUCHPAD, 0x02u, get_mode, sizeof(get_mode));
+    IOSleep(15); drainAndParse();
+    sendCommand(kTcHid, kTidKip, SP11_SAM_HID_IID_TOUCHPAD, 0x02u, get_switch, sizeof(get_switch));
+    IOSleep(15); drainAndParse();
+    if (fMode84 == 0x03u && (fSwitch85 == 0x03u || (!fSwitch85Seen && fPtpRetries >= 2u))) {
+        if (!fPtpConfirmed) {
+            fPtpConfirmed = true;
+            IOLog(SAM_LOG "touchpad PTP confirmed (0x84=0x%02x 0x85=0x%02x seen85=%u tries=%u)\n",
+                  fMode84, fSwitch85, fSwitch85Seen ? 1u : 0u, fPtpRetries);
+        }
+    }
+    publishStats();
 }
 
 void SP11SamBus::drainAndParse()
@@ -395,6 +580,9 @@ void SP11SamBus::drainAndParse()
         struct sam_frame fr;
         while (sam_parser_next(&fParser, &fr) == SAM_OK) {
             fFrames++;
+            if (fFrames == 1u)
+                IOLog(SAM_LOG "first SSH frame received (type=0x%02x seq=%u plen=%u)\n",
+                      fr.type, fr.seq, fr.payload_len);
             if (fr.type == SAM_FRAME_DATA_SEQ) {
                 uint8_t ack[16];
                 size_t ack_len = 0u;
@@ -412,17 +600,48 @@ void SP11SamBus::drainAndParse()
                         IOLog(SAM_LOG "SAM firmware %u.%u.%u (0x%08x)\n",
                               (v >> 24) & 0xFFu, (v >> 8) & 0xFFFFu, v & 0xFFu, v);
                     } else if (cmd.tc == kTcHid && cmd.cid == 0x00u) {
-                        if (cmd.iid == SP11_SAM_HID_IID_KEYBOARD)
+                        if (cmd.iid == SP11_SAM_HID_IID_KEYBOARD) {
+                            fKbdReports++;
+                            if (fKbdReports == 1u)
+                                IOLog(SAM_LOG "first keyboard report (len=%u rid=0x%02x)\n",
+                                      static_cast<unsigned>(dlen), dlen ? data[0] : 0u);
                             (void)sam_kbd_decode(&fKbd, data, dlen, onKeyEmit, this);
-                        else if (cmd.iid == SP11_SAM_HID_IID_TOUCHPAD) {
-                            if (!sam_ptp_decode(&fPtp, data, dlen, onPtrEmit, onScrollEmit, this))
+                        } else if (cmd.iid == SP11_SAM_HID_IID_TOUCHPAD) {
+                            fPtrReports++;
+                            fLastRid = dlen ? data[0] : 0u;
+                            fLastLen = (dlen > 255u) ? 255u : static_cast<uint8_t>(dlen);
+                            if (dlen >= 15u && data[0] == 0x81u) {
+                                fPtp81Reports++;
+                                fPtpConfirmed = true;
+                            } else if (dlen == 4u && data[0] == 0x02u) {
+                                fMouse02Reports++;
+                                /* Legacy mouse report 0x02 indicates the Type Cover reset out of PTP mode. */
+                                if (fPtpConfirmed) {
+                                    fPtpConfirmed = false;
+                                    fMode84 = 0xFFu;
+                                    fSwitch85 = 0xFFu;
+                                }
+                            }
+                            if (fPtrReports == 1u || (fPtrReports % 500u) == 0u) {
+                                IOLog(SAM_LOG "touchpad reports=%u rid=0x%02x len=%u ptp81=%u m02=%u cfm=%u\n",
+                                      fPtrReports, fLastRid, fLastLen, fPtp81Reports,
+                                      fMouse02Reports, fPtpConfirmed ? 1u : 0u);
+                                publishStats();
+                            }
+                            if (__atomic_load_n(&gSamHidSinkReady, __ATOMIC_ACQUIRE) &&
+                                gSamHidSink.on_ptp_raw && dlen >= 15u && data[0] == 0x81u) {
+                                gSamHidSink.on_ptp_raw(gSamHidSink.mt2_ctx, data, dlen);
+                            } else if (!sam_ptp_decode(&fPtp, data, dlen, onPtrEmit, onScrollEmit, this)) {
                                 (void)sam_ptr_decode(data, dlen, onPtrEmit, this);
+                            }
                         }
                     } else if (cmd.tc == kTcHid && cmd.iid == SP11_SAM_HID_IID_TOUCHPAD &&
-                               cmd.cid == 0x02u && dlen >= 2u && data[0] == 0x84u && data[1] == 0x03u) {
-                        if (!fPtpConfirmed) {
-                            fPtpConfirmed = true;
-                            IOLog(SAM_LOG "touchpad PTP mode confirmed (0x84=0x03)\n");
+                               cmd.cid == 0x02u && dlen >= 2u) {
+                        if (data[0] == 0x84u) {
+                            fMode84 = data[1];
+                        } else if (data[0] == 0x85u) {
+                            fSwitch85 = data[1];
+                            fSwitch85Seen = true;
                         }
                     } else if (cmd.tc == kTcBat && cmd.iid == 1u && fBattery) {
                         bool updated = false;
@@ -450,18 +669,25 @@ void SP11SamBus::drainAndParse()
 
 void SP11SamBus::pollBattery()
 {
-    if (!fPtpConfirmed) {
-        const uint8_t ptp_mode[2]   = {0x84u, 0x03u};
-        const uint8_t ptp_switch[2] = {0x85u, 0x03u};
-        const uint8_t get_mode[1]   = {0x84u};
-        sendCommand(kTcHid, kTidKip, SP11_SAM_HID_IID_TOUCHPAD, 0x03u, ptp_mode, sizeof(ptp_mode));
-        IOSleep(10); drainAndParse();
-        sendCommand(kTcHid, kTidKip, SP11_SAM_HID_IID_TOUCHPAD, 0x03u, ptp_switch, sizeof(ptp_switch));
-        IOSleep(10); drainAndParse();
-        sendCommand(kTcHid, kTidKip, SP11_SAM_HID_IID_TOUCHPAD, 0x02u, get_mode, sizeof(get_mode));
-        IOSleep(10); drainAndParse();
+    /* Only re-register TC=0x21 HID events if the SAM link went completely silent for
+     * >= 3 polls (e.g. Type Cover detached/reattached). Calling enableHidEvents() on
+     * every PTP retry disrupts KIP's active touchpad state machine. */
+    if (fFrames == fLastPollFrames) {
+        if (++fIdlePolls >= 3u) {
+            fIdlePolls = 0u;
+            enableHidEvents();
+        }
+    } else {
+        fLastPollFrames = fFrames;
+        fIdlePolls = 0u;
     }
-    if (!fHaveBix) {
+    if (!fPtpConfirmed)
+        ensurePtpMode();
+    /* Refresh _STA and _BIX periodically (every 10th poll ~50 s) in addition to initial bring-up
+     * so full-charge capacity drift or battery presence transitions are never left stale. */
+    const bool refreshBix = !fHaveBix || ((fBatPollCount % 10u) == 0u);
+    ++fBatPollCount;
+    if (refreshBix) {
         sendCommand(kTcBat, kTidSam, 1u, 0x01u, nullptr, 0u);
         IOSleep(8); drainAndParse();
         sendCommand(kTcBat, kTidSam, 1u, 0x02u, nullptr, 0u);
@@ -478,11 +704,12 @@ void SP11SamBus::onPoll(OSObject *owner, IOTimerEventSource *timer)
     if (!self || self->fStopping)
         return;
     self->drainAndParse();
-    if (++self->fPollTicks >= 1250u) {
+    /* Poll battery + PTP health every ~5 seconds (2500 ticks * 2 ms). */
+    if (++self->fPollTicks >= 2500u) {
         self->fPollTicks = 0u;
         self->pollBattery();
     }
-    timer->setTimeoutMS(4u);
+    timer->setTimeoutMS(2u);
 }
 
 bool SP11SamBus::start(IOService *provider)
@@ -492,6 +719,10 @@ bool SP11SamBus::start(IOService *provider)
 
     unsigned enabled = 0;
     if (!PE_parse_boot_argn("sp11-sam-hid", &enabled, sizeof(enabled)) || enabled != 1u)
+        return false;
+
+    bzero(&fClkRes, sizeof(fClkRes));
+    if (!enableS2Clock())
         return false;
 
     fDesc = IOMemoryDescriptor::withPhysicalAddress(
@@ -526,12 +757,18 @@ bool SP11SamBus::start(IOService *provider)
         fBattery = nullptr;
     }
 
-    /* Query SAM firmware version and kick initial PTP/battery handshake. */
+    /* Query SAM firmware version, signal display-on (releases any held EC HID events),
+     * subscribe Type Cover HID events (keyboard + touchpad) ONCE, and run initial PTP/battery handshake. */
     sendCommand(kTcSam, kTidSam, 0u, 0x13u, nullptr, 0u);
+    IOSleep(10); drainAndParse();
+    sendCommand(kTcSam, kTidSam, 0u, 0x16u, nullptr, 0u);
+    IOSleep(15); drainAndParse();
+    enableHidEvents();
     pollBattery();
+    publishStats();
 
     gSp11SamBus = this;
-    fTimer->setTimeoutMS(4u);
+    fTimer->setTimeoutMS(2u);
     registerService();
     IOLog(SAM_LOG "online on GENI UART2 0x%llx (4 Mbaud, battery=%s)\n",
           static_cast<unsigned long long>(SP11_SAM_UART2_BASE),
