@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MIT
+# Surface Pro 11 (macOS 27.3): Answer MTLGPUFamilyApple5 (1005) exclusively for
+# AppleMetalOpenGLRenderer GLDDeviceRec::initWithDisplayMask so Safari/WebKit
+# (CGLQueryRendererInfo) and OpenGL-over-Metal apps do not abort with
+# "Unknown GPU!!" while Metal, CoreImage, RenderBox, and MPS keep the exact
+# measured family set.
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -6780,7 +6780,14 @@ static BOOL (*gFamilyAnswer)(id,SEL,NSUInteger);
+ static BOOL familyForCaller(id self,SEL _cmd,NSUInteger family) {
+  if(family>=1003 && family<2000) {   // MTLGPUFamilyApple3 and up
+   Dl_info caller;
+-  if(dladdr(__builtin_return_address(0),&caller) && caller.dli_fname && strstr(caller.dli_fname,"/RenderBox.framework/"))return NO;
++  if(dladdr(__builtin_return_address(0),&caller) && caller.dli_fname) {
++   if(strstr(caller.dli_fname,"/RenderBox.framework/"))return NO;
++   // AppleMetalOpenGLRenderer GLDDeviceRec::initWithDisplayMask aborts ("Unknown GPU!!")
++   // unless the device name matches AMD/ATI/NVIDIA/Intel or supportsFamily: answers
++   // Apple7 (1007) / Apple5 (1005). Answer Apple5 exclusively for AppleMetalOpenGLRenderer
++   // so Metal, CoreImage, RenderBox, and MPS keep the exact measured family set.
++   if(family==1005 && strstr(caller.dli_fname,"/AppleMetalOpenGLRenderer"))return YES;
++  }
+  }
+  return gFamilyAnswer(self,_cmd,family);
+ }

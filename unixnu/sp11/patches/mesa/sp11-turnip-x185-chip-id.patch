@@ -3,7 +3,7 @@
 # Mesa freedreno_devices.py's wildcard-fuse entry (0xffff43050c01, gpu_id 740).
 --- a/src/freedreno/vulkan/tu_knl_darwin.cc
 +++ b/src/freedreno/vulkan/tu_knl_darwin.cc
-@@ -2619,8 +2619,13 @@ tu_enumerate_devices(struct tu_instance *instance)
+@@ -2618,8 +2618,12 @@ tu_enumerate_devices(struct tu_instance *instance)
     device->dev_id.gpu_id = ((info->chip_id >> 24) & 0xff) * 100 +
                             ((info->chip_id >> 16) & 0xff) * 10 +
                             ((info->chip_id >> 8) & 0xff);

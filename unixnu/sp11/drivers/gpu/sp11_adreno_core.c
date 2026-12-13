@@ -127,6 +127,65 @@ int sp11_a7xx_validate_ib(const uint32_t *words, size_t dwords,
     return SP11_GPU_OK;
 }
 
+int sp11_tsens_sample_all_mc(const struct sp11_tsens_ro_ops *ops, struct sp11_tsens_snapshot *out)
+{
+    if (!ops || !ops->srot_rd32 || !ops->tm_rd32 || !out)
+        return SP11_GPU_ERR_ARG;
+
+    bool have_any = false;
+    int32_t max_mc = SP11_GPU_THERM_MIN_PLAUSIBLE_MC;
+    uint32_t valid_total = 0u;
+    uint32_t enabled_total = 0u;
+
+    for (uint32_t inst = 0u; inst < SP11_TSENS_INSTANCES; inst++) {
+        out->inst_max_mc[inst] = SP11_GPU_THERM_INVALID_MC;
+        uint32_t ctrl = ops->srot_rd32(ops->ctx, inst, SP11_TSENS_SROT_CTRL);
+        /* Hamoa X1E80100 TSENS0..3 SROT_CTRL has ENABLE=1 and bit 1 = 0 (deci-C two's-complement). */
+        if (!(ctrl & SP11_TSENS_CTRL_ENABLE))
+            return SP11_GPU_ERR_THERMAL;
+        uint32_t mask = (ctrl >> 3) & 0xFFFFu;
+        bool have_inst = false;
+        int32_t inst_max = SP11_GPU_THERM_MIN_PLAUSIBLE_MC;
+        for (uint32_t sid = 0u; sid < 16u; sid++) {
+            if (!(mask & (1u << sid)))
+                continue;
+            enabled_total++;
+            /* Qualcomm TSENS v2 momentarily clears VALID during an ADC refresh cycle;
+             * re-poll briefly and tolerate isolated converting sensors while still failing
+             * closed if >= 25% of enabled sensors are invalid or any reading is implausible. */
+            uint32_t st = 0u;
+            for (uint32_t tries = 0u; tries < 4u; tries++) {
+                st = ops->tm_rd32(ops->ctx, inst, SP11_TSENS_TM_STATUS_0 + sid * 4u);
+                if (st & SP11_TSENS_STATUS_VALID)
+                    break;
+            }
+            if (!(st & SP11_TSENS_STATUS_VALID))
+                continue;
+            int32_t raw12 = (int32_t)(st & SP11_TSENS_STATUS_CODE_MASK);
+            if (raw12 & 0x800)
+                raw12 |= ~0xFFF; /* sign-extend 12-bit two's-complement deci-degrees C */
+            int32_t mc = raw12 * 100;
+            if (mc < SP11_GPU_THERM_MIN_PLAUSIBLE_MC || mc > SP11_GPU_THERM_MAX_PLAUSIBLE_MC)
+                return SP11_GPU_ERR_THERMAL;
+            if (!have_inst || mc > inst_max)
+                inst_max = mc;
+            have_inst = true;
+            if (!have_any || mc > max_mc)
+                max_mc = mc;
+            have_any = true;
+            valid_total++;
+        }
+        if (have_inst)
+            out->inst_max_mc[inst] = inst_max;
+    }
+
+    if (!have_any || enabled_total == 0u || (valid_total * 4u) < (enabled_total * 3u))
+        return SP11_GPU_ERR_THERMAL;
+    out->max_mc = max_mc;
+    out->valid_sensors = valid_total;
+    return SP11_GPU_OK;
+}
+
 int sp11_tsens_sample_max_mc(const struct sp11_tsens_ro_ops *ops, int32_t stop_mc, int32_t *max_mc_out)
 {
     if (!ops || !ops->srot_rd32 || !ops->tm_rd32 || !max_mc_out)
@@ -134,37 +193,43 @@ int sp11_tsens_sample_max_mc(const struct sp11_tsens_ro_ops *ops, int32_t stop_m
     if (stop_mc < 30000 || stop_mc > 115000)
         return SP11_GPU_ERR_ARG;
 
-    bool have_any = false;
-    int32_t max_mc = SP11_GPU_THERM_MIN_PLAUSIBLE_MC;
+    struct sp11_tsens_snapshot snap;
+    int rc = sp11_tsens_sample_all_mc(ops, &snap);
+    if (rc != SP11_GPU_OK)
+        return rc;
+    *max_mc_out = snap.max_mc;
+    return (snap.max_mc >= stop_mc) ? SP11_GPU_ERR_THERMAL : SP11_GPU_OK;
+}
 
-    for (uint32_t inst = 0u; inst < SP11_TSENS_INSTANCES; inst++) {
-        uint32_t ctrl = ops->srot_rd32(ops->ctx, inst, SP11_TSENS_SROT_CTRL);
-        /* Hamoa X1E80100 TSENS0..3 SROT_CTRL has ENABLE=1 and bit 1 = 0 (deci-C two's-complement). */
-        if (!(ctrl & SP11_TSENS_CTRL_ENABLE))
-            return SP11_GPU_ERR_THERMAL;
-        uint32_t mask = (ctrl >> 3) & 0xFFFFu;
-        for (uint32_t sid = 0u; sid < 16u; sid++) {
-            if (!(mask & (1u << sid)))
-                continue;
-            uint32_t st = ops->tm_rd32(ops->ctx, inst, SP11_TSENS_TM_STATUS_0 + sid * 4u);
-            if (!(st & SP11_TSENS_STATUS_VALID))
-                return SP11_GPU_ERR_THERMAL;
-            int32_t raw12 = (int32_t)(st & SP11_TSENS_STATUS_CODE_MASK);
-            if (raw12 & 0x800)
-                raw12 |= ~0xFFF; /* sign-extend 12-bit two's-complement deci-degrees C */
-            int32_t mc = raw12 * 100;
-            if (mc < SP11_GPU_THERM_MIN_PLAUSIBLE_MC || mc > SP11_GPU_THERM_MAX_PLAUSIBLE_MC)
-                return SP11_GPU_ERR_THERMAL;
-            if (!have_any || mc > max_mc)
-                max_mc = mc;
-            have_any = true;
-        }
+uint32_t sp11_a7xx_thermal_cap_level(uint8_t *tier_state, int32_t gpu_mc, bool sample_valid, uint32_t top_level)
+{
+    uint32_t cap = (top_level < 1u) ? 1u : top_level;
+    if (!sample_valid || gpu_mc == SP11_GPU_THERM_INVALID_MC ||
+        gpu_mc < SP11_GPU_THERM_MIN_PLAUSIBLE_MC || gpu_mc > SP11_GPU_THERM_MAX_PLAUSIBLE_MC) {
+        if (tier_state)
+            *tier_state = 3u;
+        return 1u;
     }
 
-    if (!have_any)
-        return SP11_GPU_ERR_THERMAL;
-    *max_mc_out = max_mc;
-    return (max_mc >= stop_mc) ? SP11_GPU_ERR_THERMAL : SP11_GPU_OK;
+    static const int32_t trips[3] = {
+        SP11_GPU_THERM_WARN_MC,
+        SP11_GPU_THERM_CLAMP_MC,
+        SP11_GPU_THERM_STOP_MC,
+    };
+    static const uint32_t tier_cap[4] = { 4u, 3u, 2u, 1u };
+    uint8_t prev_tier = tier_state ? *tier_state : 0u;
+    uint8_t tier = 0u;
+    for (uint32_t t = 0u; t < 3u; t++) {
+        int32_t thr = (prev_tier > t) ? (trips[t] - SP11_GPU_THERM_HYST_MC) : trips[t];
+        if (gpu_mc < thr)
+            break;
+        tier = (uint8_t)(t + 1u);
+    }
+    if (tier_state)
+        *tier_state = tier;
+    if (tier_cap[tier] < cap)
+        cap = tier_cap[tier];
+    return (cap < 1u) ? 1u : cap;
 }
 
 void sp11_a7xx_ring_init(struct sp11_gpu_ring *ring)

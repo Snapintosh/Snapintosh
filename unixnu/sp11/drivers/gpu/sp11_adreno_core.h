@@ -55,10 +55,13 @@
 #define SP11_TSENS_STATUS_CODE_MASK     0x0FFFu
 
 /* Thermal safety ceilings (millidegrees C). */
+#define SP11_GPU_THERM_WARN_MC          68000
 #define SP11_GPU_THERM_CLAMP_MC         75000
 #define SP11_GPU_THERM_STOP_MC          80000
+#define SP11_GPU_THERM_HYST_MC           2000
 #define SP11_GPU_THERM_MIN_PLAUSIBLE_MC (-40000)
 #define SP11_GPU_THERM_MAX_PLAUSIBLE_MC 120000
+#define SP11_GPU_THERM_INVALID_MC       INT32_MIN
 
 #define SP11_GPU_MAX_INFLIGHT           16u
 
@@ -113,6 +116,12 @@ struct sp11_tsens_ro_ops {
     uint32_t (*tm_rd32)(void *ctx, uint32_t inst, uint32_t off);
 };
 
+struct sp11_tsens_snapshot {
+    int32_t  inst_max_mc[SP11_TSENS_INSTANCES];
+    int32_t  max_mc;
+    uint32_t valid_sensors;
+};
+
 /* Populate verified Adreno X1-85 (gen70500) SP11 capability/quirk profile. */
 void sp11_a7xx_get_profile(struct sp11_gpu_profile *out);
 
@@ -126,9 +135,16 @@ uint32_t sp11_pm4_pkt7_hdr(uint32_t opcode, uint32_t count);
 int sp11_a7xx_validate_ib(const uint32_t *words, size_t dwords,
                           const struct sp11_gpu_va_window *va_win);
 
+/* Read-only Hamoa TSENS0..3 per-controller and overall max temperature sample (millidegrees C). */
+int sp11_tsens_sample_all_mc(const struct sp11_tsens_ro_ops *ops, struct sp11_tsens_snapshot *out);
+
 /* Read-only Hamoa TSENS0..3 maximum temperature sample (millidegrees C).
  * Fails closed with SP11_GPU_ERR_THERMAL if disabled, invalid, implausible, or >= stop_mc. */
 int sp11_tsens_sample_max_mc(const struct sp11_tsens_ro_ops *ops, int32_t stop_mc, int32_t *max_mc_out);
+
+/* 4-level Hamoa X1-85 GPU thermal cap (OPPs 1..4: 300/390/550/687 MHz).
+ * Fails closed to OPP 1 (300 MHz) when telemetry is missing, stale, implausible, or >= 80 C. */
+uint32_t sp11_a7xx_thermal_cap_level(uint8_t *tier_state, int32_t gpu_mc, bool sample_valid, uint32_t top_level);
 
 /* Fence-ordered IB ring lifecycle: never recycles a slot until hardware fence >= slot.fence. */
 void sp11_a7xx_ring_init(struct sp11_gpu_ring *ring);
